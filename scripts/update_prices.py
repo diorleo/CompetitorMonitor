@@ -35,7 +35,8 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
 from typing import Any
 from http.cookiejar import CookieJar
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, urljoin
+from html.parser import HTMLParser
 from urllib.request import build_opener, HTTPCookieProcessor, Request
 
 # ── Paths ──────────────────────────────────────────────────────────────
@@ -65,10 +66,11 @@ BRAND_CONFIGS: dict[str, dict] = {
             "https://www.fanatec.com/us/en/c/add-ons",
         ],
         "parser": "fanatec",
+        "public_strategy": "jsonld",
     },
     "Simagic": {
         "urls": [
-            "https://simagic-usa.myshopify.com/collections/all",
+            "https://simagic.com/collections/all",
         ],
         "parser": "shopify",
     },
@@ -92,7 +94,7 @@ BRAND_CONFIGS: dict[str, dict] = {
     },
     "Thermaltake": {
         "urls": [
-            "https://thermaltakeusa.com/collections/racing-simulator",
+            "https://thermaltakeusa.com/collections/all",
         ],
         "parser": "shopify",
     },
@@ -110,15 +112,21 @@ BRAND_CONFIGS: dict[str, dict] = {
     },
     "VKB": {
         "urls": [
-            "https://www.vkbcontrollers.com/collections/all",
+            "https://vkbsimcontrollers.com/collections/all",
         ],
         "parser": "shopify",
     },
     "Virpil": {
         "urls": [
-            "https://virpil-controls.eu/shop",
+            "https://us.virpil-controls.com/products/warbrd-d-base",
+            "https://us.virpil-controls.com/products/mongoost-50cm3-base",
+            "https://us.virpil-controls.com/products/constellation-alpha-prime-r",
+            "https://us.virpil-controls.com/products/constellation-alpha-prime-l",
+            "https://us.virpil-controls.com/products/vpc-vmax-prime-throttle",
+            "https://us.virpil-controls.com/products/cdt-vmax-throttle",
         ],
         "parser": "generic",
+        "public_strategy": "jsonld",
     },
     "Winwing": {
         "urls": [
@@ -206,6 +214,8 @@ def parse_js_products(content: str) -> list[dict]:
 def public_identity(name, brand):
     """Conservative identity: keep all variants, sizes, generations and kit terms."""
     text = name.casefold()
+    # A plus suffix is a product edition (DD+ is not DD).
+    text = re.sub(r"(?<=\w)\+", " plus ", text)
     text = re.sub(r"\b" + re.escape(brand.casefold()) + r"\b", "", text)
     text = re.sub(r"\((\d+)\s*nm\)", r" \1nm ", text)
     text = re.sub(r"(?<=\d)\s+nm\b", "nm", text)
@@ -215,11 +225,130 @@ def public_identity(name, brand):
     return tuple(sorted(re.findall(r"[a-z0-9]+", text)))
 
 
-def match_public_product(name, existing, brand):
+# Exact reviewed mappings: (brand, official handle, title, variant) ->
+# unchanged local catalog name. Never infer variant identity from price.
+PUBLIC_ALIASES = {
+    ("Simagic", "simagic-alpha-evo-wheel-base-9nm-12nm-18nm", "Alpha EVO Wheel Base – 9Nm/ 12Nm / 18Nm", "9nm"): "Alpha EVO Sport (9Nm)",
+    ("Simagic", "simagic-alpha-evo-wheel-base-9nm-12nm-18nm", "Alpha EVO Wheel Base – 9Nm/ 12Nm / 18Nm", "12nm"): "Alpha EVO (12Nm)",
+    ("Simagic", "simagic-alpha-evo-wheel-base-9nm-12nm-18nm", "Alpha EVO Wheel Base – 9Nm/ 12Nm / 18Nm", "18nm"): "Alpha EVO Pro (18Nm)",
+    ("Simagic", "simagic-alpha-evo-wheel-base-9nm-12nm-18nm", "Alpha EVO Wheel Base – 9Nm/ 12Nm / 18Nm", "EVO Sport 9nm+GT Neo"): "EVO Sport + GT Neo Bundle",
+    ("Simagic", "simagic-alpha-evo-ultra-28nm-direct-drive-wheel-base", "Alpha EVO Ultra 28Nm Direct Drive Wheel Base", "Default Title"): "Alpha EVO Ultra (28Nm)",
+    ("Simagic", "gt-neo", "GT Neo", "Default Title"): "GT Neo Steering Wheel",
+    ("Simagic", "fx-pro", "FX Pro Formula Steering Wheel", "Default Title"): "FX Pro Steering Wheel",
+    ("Simagic", "simagic-p500-pedals", "P500 Pedal", "P500"): "P500 Pedals",
+    ("Simagic", "p1000", "P1000 Pedal", "Default Title"): "P1000 Pedals",
+    ("Simagic", "simagic-p700-pedal", "P700 Pedals", "P700"): "P700 Pedals (dual)",
+    ("Thermaltake", "g6-direct-drive-racing-wheel-with-pedals-bundle-grb-g6d-dgt3bb-01", "G6 Direct Drive Racing Wheel with Pedals Bundle", "Default Title"): "G6 DD Wheel + Pedals Bundle",
+    ("Thermaltake", "f100-steering-wheel-gsw-f10-f1asbb-01", "F100 Formula-style Racing Wheel", "Default Title"): "F100 Formula Wheel",
+    ("Fanatec", "csl-dd-qr2l-5-nm-us", "CSL DD (5 Nm)", ""): "CSL DD QR2 (5Nm)",
+    ("Fanatec", "gran-turismo-dd-pro-wheel-base-qr2-us", "Gran Turismo® DD PRO Wheel Base (8 Nm)", ""): "GT DD Pro (8Nm)",
+    ("Virpil", "constellation-alpha-prime-r", "Constellation ALPHA Prime [R]", ""): "Alpha Prime Grip [R]",
+    ("Virpil", "constellation-alpha-prime-l", "Constellation ALPHA Prime [L]", ""): "Alpha Prime Grip [L]",
+}
+
+
+def match_public_product(name, existing, brand, observation=None):
+    if observation:
+        key = (brand, observation.get("handle"), observation.get("source_title"), observation.get("variant_title", ""))
+        target = PUBLIC_ALIASES.get(key)
+        if target:
+            selected = [p for p in existing if p["brand"] == brand and p["name"] == target]
+            return selected[0] if len(selected) == 1 else None
     identity = public_identity(name, brand)
     candidates = [p for p in existing if p["brand"] == brand
                   and identity and public_identity(p["name"], brand) == identity]
     return candidates[0] if len(candidates) == 1 else None
+
+
+class _LinkedData(HTMLParser):
+    """Collect only application/ld+json scripts; never execute page scripts."""
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.current = None
+        self.documents = []
+    def handle_starttag(self, tag, attrs):
+        if tag == "script" and dict(attrs).get("type") == "application/ld+json":
+            self.current = []
+    def handle_data(self, data):
+        if self.current is not None:
+            self.current.append(data)
+    def handle_endtag(self, tag):
+        if tag == "script" and self.current is not None:
+            try:
+                self.documents.append(json.loads("".join(self.current)))
+            except ValueError:
+                pass
+            self.current = None
+
+
+def parse_public_jsonld(html, url, brand):
+    """Use explicit single USD offers on an official product/collection page."""
+    reader = _LinkedData()
+    reader.feed(html)
+    results = []
+    origin = urlsplit(url)
+    def walk(node, depth=0):
+        if depth > 20:
+            return
+        if isinstance(node, list):
+            for child in node:
+                walk(child, depth+1)
+        elif isinstance(node, dict):
+            types = node.get("@type", [])
+            if types == "Product" or (isinstance(types,list) and "Product" in types):
+                title = str(node.get("name") or "").strip()
+                offers = node.get("offers")
+                if isinstance(offers, dict):
+                    offers = [offers]
+                if not title or not isinstance(offers,list):
+                    return
+                for offer in offers:
+                    if not isinstance(offer,dict) or offer.get("@type") != "Offer" or offer.get("priceCurrency") != "USD":
+                        continue
+                    availability = offer.get("availability")
+                    if availability and not str(availability).endswith("/InStock"):
+                        continue
+                    try:
+                        price = float(offer["price"])
+                    except (KeyError, ValueError, TypeError):
+                        continue
+                    actual_url = urljoin(url, str(offer.get("url") or node.get("url") or url))
+                    listing = urlsplit(actual_url)
+                    if listing.scheme != "https" or listing.netloc != origin.netloc or not ("/products/" in listing.path or "/us/en/p/" in listing.path):
+                        continue
+                    if not math.isfinite(price) or price <= 0:
+                        continue
+                    handle = listing.path.rstrip("/").split("/")[-1]
+                    results.append({"name": title, "price": price, "brand":brand, "source_url": url,
+                                    "listing_url": actual_url, "public_catalog": True,
+                                    "handle": handle, "source_title": title, "variant_title": ""})
+                return
+            for key in ("@graph", "itemListElement", "item"):
+                if key in node:
+                    walk(node[key], depth+1)
+    for document in reader.documents:
+        walk(document)
+    return results
+
+
+def fetch_public_jsonld(url, brand, timeout):
+    start = time.monotonic()
+    try:
+        origin = urlsplit(url)
+        with build_opener().open(Request(url, headers={"User-Agent": "MOZA-CompetitorMonitor/1.0",
+                                                       "Accept-Language": "en-US,en;q=0.9"}), timeout=timeout) as resp:
+            end = urlsplit(resp.geturl())
+            if end.scheme != "https" or end.netloc != origin.netloc:
+                raise ValueError("Unverified storefront redirect")
+            html = resp.read(16*1024*1024).decode("utf-8")
+        products = parse_public_jsonld(html,url,brand)
+        if not products:
+            raise ValueError("No structured USD offers")
+        return {"url":url,"success":True,"content":"","products":products,"error":"",
+                "elapsed":round(time.monotonic()-start,1)}
+    except Exception as exc:
+        return {"url":url,"success":False,"content":"","error":str(exc)[:160],
+                "elapsed":round(time.monotonic()-start,1)}
 
 
 def parse_public_variants(batch, url, brand):
@@ -244,7 +373,9 @@ def parse_public_variants(batch, url, brand):
             if title.casefold() not in {"", "default title"}:
                 name += " " + title
             products.append({"name": name, "price": price, "brand": brand,
-                             "source_url": url, "public_catalog": True})
+                             "source_url": url, "public_catalog": True,
+                             "handle": product.get("handle"), "source_title": str(product["title"]),
+                             "variant_title": title, "variant_id": variant.get("id")})
     return products
 
 
@@ -265,7 +396,7 @@ def fetch_public_shopify(url, brand, timeout):
             raise ValueError("Unsupported public collection URL")
         landing = get(url)
         currency = re.search(r"Shopify\.currency\s*=\s*(\{[^}]+\})", landing)
-        if not currency or json.loads(currency.group(1)).get("active") != "USD":
+        if not currency or json.loads(currency.group(1)).get("active") != "USD" or float(json.loads(currency.group(1)).get("rate", 0)) != 1.0:
             raise ValueError("Storefront currency is not verified USD")
         products = []
         for page in range(1, 11):
@@ -285,6 +416,10 @@ def fetch_public_shopify(url, brand, timeout):
 
 
 def fetch_source(brand, url, timeout, public_only):
+    if BRAND_CONFIGS[brand].get("public_strategy") == "jsonld":
+        result = fetch_public_jsonld(url, brand, timeout)
+        if result["success"] or public_only:
+            return result
     if BRAND_CONFIGS[brand]["parser"] == "shopify":
         result = fetch_public_shopify(url, brand, timeout)
         if result["success"] or public_only:
@@ -1047,7 +1182,7 @@ def main():
                         if p["brand"] == brand
                         and any(kw in p.get("cat", "").lower() for kw in hint_kws)
                     ]
-            match = (match_public_product(ep["name"], candidates, brand)
+            match = (match_public_product(ep["name"], candidates, brand, ep)
                      if ep.get("public_catalog") else
                      match_product(ep["name"], candidates, brand, source_url=src_url))
             if match:

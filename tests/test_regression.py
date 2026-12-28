@@ -12,7 +12,7 @@ from wsgi import app
 class TestCompetitor(unittest.TestCase):
     def test_public_routes_only(self):
         c = app.test_client()
-        for path in ("/","/index.html","/data/prices.js"):
+        for path in ("/","/index.html","/data/prices.js","/healthz"):
             with c.get(path) as response:
                 self.assertEqual(response.status_code,200)
         for path in ("/.git/config","/wsgi.py","/scripts/update_prices.py","/missing"):
@@ -46,9 +46,26 @@ class TestCompetitor(unittest.TestCase):
         self.assertEqual(len(result), 1)
         self.assertEqual(result[0]["price"],129.99)
 
+    def test_jsonld_requires_single_usd_and_exact_edition(self):
+        data = """<script type="application/ld+json">{"@type":"ItemList","itemListElement":[
+        {"@type":"ListItem","item":{"@type":"Product","name":"CSL DD (8 Nm)",
+        "url":"https://www.fanatec.com/us/en/p/wheel-bases/csl-dd","offers":{"@type":"Offer","price":"399.99","priceCurrency":"USD"}}},
+        {"@type":"ListItem","item":{"@type":"Product","name":"CSL DD+ (8 Nm)",
+        "url":"https://www.fanatec.com/us/en/p/wheel-bases/ddplus","offers":{"@type":"Offer","price":"100","priceCurrency":"EUR"}}}]}</script>"""
+        rows=update.parse_public_jsonld(data,"https://www.fanatec.com/us/en/c/wheel-bases","Fanatec")
+        self.assertEqual(len(rows),1)
+        existing=[{"brand":"Fanatec","name":"CSL DD+ (8Nm)","cat":"Base","price":600}]
+        self.assertIsNone(update.match_public_product(rows[0]["name"],existing,"Fanatec",rows[0]))
+
+    def test_simagic_variant_mapping_requires_exact_variant(self):
+        existing=[{"brand":"Simagic","name":"Alpha EVO Sport (9Nm)","cat":"Base","price":400}]
+        ep={"handle":"simagic-alpha-evo-wheel-base-9nm-12nm-18nm","source_title":"Alpha EVO Wheel Base – 9Nm/ 12Nm / 18Nm","variant_title":"9nm"}
+        self.assertEqual(update.match_public_product("Alpha EVO Wheel Base 9nm",existing,"Simagic",ep),existing[0])
+        self.assertIsNone(update.match_public_product("Alpha EVO Wheel Base 9nm + GT Neo",existing,"Simagic",{**ep,"variant_title":"EVO Sport 9nm+GT Neo"}))
+
     @patch.object(update.shutil, "which", return_value=None)
     def test_missing_cli_fails_without_writing(self, which):
-        with patch.object(sys, "argv", ["update", "--brand", "Fanatec", "--public-only"]), \
+        with patch.object(sys, "argv", ["update", "--brand", "Logitech", "--public-only"]), \
              patch.object(update, "write_prices_js") as write:
             self.assertEqual(update.main(),1)
             write.assert_not_called()

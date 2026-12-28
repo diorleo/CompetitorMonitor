@@ -1,10 +1,18 @@
 """Serve only the public dashboard and its generated price data."""
 import os
 from pathlib import Path
-from flask import Flask, send_from_directory
+from flask import Flask, send_from_directory, jsonify
 
 ROOT = Path(__file__).resolve().parent
 app = Flask(__name__, static_folder=None)
+
+
+@app.get("/healthz")
+def healthz():
+    files = [ROOT/"index.html", ROOT/"data"/"prices.js", ROOT/"vendor"/"chart.umd.min.js"]
+    ready = all(p.is_file() and p.stat().st_size > 0 for p in files)
+    return jsonify(status="ok" if ready else "unavailable", service="competitor-monitor",
+                   commit=os.environ.get("RENDER_GIT_COMMIT", "")[:12]), 200 if ready else 503
 
 
 @app.get("/")

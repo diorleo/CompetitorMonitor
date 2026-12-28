@@ -80,3 +80,10 @@ python -m unittest discover -s tests -v
 ```
 
 测试覆盖公开静态路由、模糊匹配、价格合法性及失败时不写文件。公开商品目录的实时检查无需 API key；其他来源需要合法的访问权限及兼容的凭证。
+
+### P0 来源升级
+
+- Simagic 改用官方 `simagic.com` USD 商品目录；Thermaltake 更新有效目录；VKB 改用当前 US 官网 `vkbsimcontrollers.com`，旧型号尚无可靠对应时维持旧记录。
+- Fanatec 读取官方商品列表公开 JSON-LD 单一 USD 报价；Virpil 读取 US 官方商品详情页的明确 USD Offer（不依赖跨币种目录）。仅对源标题、商品 handle、变体等经核对的记录增加明确映射，DD 与 DD+ 不混淆。
+- 公开来源的 advertised price 不等同于到手价；仅 Shopify 可售变体或明确未标注库存的官方 USD 报价参与匹配。无匹配、冲突报价、未获授权的来源保持历史值。
+- Render 可用 `/healthz` 验证静态资源和报价文件可用性。
