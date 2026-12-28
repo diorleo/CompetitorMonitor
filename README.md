@@ -65,11 +65,12 @@ MIT License
 
 ## 自动检查配置与数据质量
 
-1. 在 GitHub 仓库 Settings → Secrets and variables → Actions 中添加 `BROWSER_ACT_API_KEY`（BrowserAct 账号的 API key）。工作流自动安装固定版本 `browser-act-cli==1.6.4` 并配置身份。
+1. 月度任务默认只使用公开 Shopify 商品目录，首先验证店铺当前币种为 USD，并只提取有库存、明确且唯一对应历史 SKU 的报价。
 2. 如使用 Render Deploy Hook，可添加 `RENDER_DEPLOY_HOOK_URL`；更新价格提交后可触发部署。
-3. 在 Actions 手动运行 Monthly Price Update 进行首次端到端验证。第三方来源不可用时保留旧报价；程序不把无匹配、抓取错误、冲突价格当成成功更新。
-4. 页面显示最后记录价格的月份及最近检查的匹配覆盖率，未匹配的报价不是新验证价格。
-5. 本地运行 `python scripts/update_prices.py --dry-run --brand MOZA` 前需安装并配置 BrowserAct。也可以通过 `BROWSER_ACT_BIN` 指定可执行文件。
+3. 本地只读验收：`python scripts/update_prices.py --public-only --dry-run --timeout 25`。可附加 `--brand MOZA` 限定品牌。未匹配、冲突或无法访问的报价保留原值。
+4. 其他来源仍可在已授权、版本兼容的 BrowserAct 环境中单独配置运行（不加 `--public-only`）。BrowserAct CLI 1.6.4 在本次验收环境中需要额外的版本握手，未通过线上采集验证，不应视为自动化采集成功。
+5. 页面标注最后记录价格的月份及最近检查覆盖率，未匹配的报价不是新验证价格。公开来源零匹配时任务失败，不写价格文件。
+6. 图表库 Chart.js 4.4.7 及 MIT 许可随仓库提供，不再依赖浏览器连接第三方 CDN。
 
 ### 离线回归测试
 
@@ -78,4 +79,4 @@ python -m pip install -r requirements.txt
 python -m unittest discover -s tests -v
 ```
 
-测试覆盖公开静态路由、模糊匹配、价格合法性及失败时不写文件。实时价格检查需要可用 API key 和来源访问权限。
+测试覆盖公开静态路由、模糊匹配、价格合法性及失败时不写文件。公开商品目录的实时检查无需 API key；其他来源需要合法的访问权限及兼容的凭证。

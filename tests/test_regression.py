@@ -34,9 +34,21 @@ class TestCompetitor(unittest.TestCase):
                     {"brand":"MOZA","name":"R5 bundle","cat":"Bundle","price":200}]
         self.assertIsNone(update.match_product("R5 bundle", existing, "MOZA"))
 
+    def test_public_identity_and_variants(self):
+        existing = [{"brand":"MOZA","name":"KS Steering Wheel","cat":"Wheel","price":100}]
+        self.assertIsNotNone(update.match_public_product("MOZA KS Wheel", existing, "MOZA"))
+        self.assertIsNone(update.match_public_product("MOZA KS Pro Wheel", existing, "MOZA"))
+        data = [{"title":"KS Wheel", "variants":[
+            {"title":"Default Title","price":"129.99","available":True},
+            {"title":"Pro","price":"999","available":False},
+            {"title":"Lite","price":"NaN","available":True}]}]
+        result = update.parse_public_variants(data, "https://example.com", "MOZA")
+        self.assertEqual(len(result), 1)
+        self.assertEqual(result[0]["price"],129.99)
+
     @patch.object(update.shutil, "which", return_value=None)
     def test_missing_cli_fails_without_writing(self, which):
-        with patch.object(sys, "argv", ["update", "--brand", "MOZA"]), \
+        with patch.object(sys, "argv", ["update", "--brand", "Fanatec", "--public-only"]), \
              patch.object(update, "write_prices_js") as write:
             self.assertEqual(update.main(),1)
             write.assert_not_called()

@@ -34,6 +34,9 @@ import argparse
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
 from typing import Any
+from http.cookiejar import CookieJar
+from urllib.parse import urlsplit
+from urllib.request import build_opener, HTTPCookieProcessor, Request
 
 # ── Paths ──────────────────────────────────────────────────────────────
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -200,6 +203,101 @@ def parse_js_products(content: str) -> list[dict]:
     return products
 
 
+def public_identity(name, brand):
+    """Conservative identity: keep all variants, sizes, generations and kit terms."""
+    text = name.casefold()
+    text = re.sub(r"\b" + re.escape(brand.casefold()) + r"\b", "", text)
+    text = re.sub(r"\((\d+)\s*nm\)", r" \1nm ", text)
+    text = re.sub(r"(?<=\d)\s+nm\b", "nm", text)
+    text = re.sub(r"\bwheel\s+base\b", "wheelbase", text)
+    text = re.sub(r"\b(?:racing|simulator|steering|simracing|sim)\b", "", text)
+    text = re.sub(r"\bpedals\b", "pedal", text)
+    return tuple(sorted(re.findall(r"[a-z0-9]+", text)))
+
+
+def match_public_product(name, existing, brand):
+    identity = public_identity(name, brand)
+    candidates = [p for p in existing if p["brand"] == brand
+                  and identity and public_identity(p["name"], brand) == identity]
+    return candidates[0] if len(candidates) == 1 else None
+
+
+def parse_public_variants(batch, url, brand):
+    products = []
+    for product in batch:
+        if not isinstance(product, dict) or not product.get("title"):
+            continue
+        variants = product.get("variants") or []
+        if not isinstance(variants, list):
+            continue
+        for variant in variants:
+            if not isinstance(variant, dict) or variant.get("available") is not True:
+                continue
+            try:
+                price = float(variant.get("price"))
+            except (TypeError, ValueError):
+                continue
+            if not math.isfinite(price) or price <= 0:
+                continue
+            title = str(variant.get("title") or "").strip()
+            name = str(product["title"])
+            if title.casefold() not in {"", "default title"}:
+                name += " " + title
+            products.append({"name": name, "price": price, "brand": brand,
+                             "source_url": url, "public_catalog": True})
+    return products
+
+
+def fetch_public_shopify(url, brand, timeout):
+    """Read a public collection only after verifying its active currency (USD)."""
+    start = time.monotonic()
+    origin = urlsplit(url)
+    opener = build_opener(HTTPCookieProcessor(CookieJar()))
+    def get(target):
+        with opener.open(Request(target, headers={"User-Agent": "MOZA-CompetitorMonitor/1.0",
+                                                "Accept-Language": "en-US,en;q=0.9"}), timeout=timeout) as resp:
+            final = urlsplit(resp.geturl())
+            if final.scheme != "https" or final.netloc != origin.netloc:
+                raise ValueError("Storefront redirected to an unverified origin")
+            return resp.read(16 * 1024 * 1024 + 1).decode("utf-8")
+    try:
+        if origin.scheme != "https" or not origin.netloc or not origin.path.startswith("/collections/"):
+            raise ValueError("Unsupported public collection URL")
+        landing = get(url)
+        currency = re.search(r"Shopify\.currency\s*=\s*(\{[^}]+\})", landing)
+        if not currency or json.loads(currency.group(1)).get("active") != "USD":
+            raise ValueError("Storefront currency is not verified USD")
+        products = []
+        for page in range(1, 11):
+            batch = json.loads(get(url.rstrip("/") + f"/products.json?limit=250&page={page}")).get("products")
+            if not isinstance(batch, list):
+                raise ValueError("Invalid product catalog")
+            products.extend(parse_public_variants(batch, url, brand))
+            if len(batch) < 250:
+                break
+        if not products:
+            raise ValueError("No available verified USD variants")
+        return {"url": url, "success": True, "products": products, "content": "",
+                "elapsed": round(time.monotonic()-start, 1), "error": ""}
+    except Exception as exc:
+        return {"url": url, "success": False, "content": "", "elapsed": round(time.monotonic()-start, 1),
+                "error": str(exc)[:160]}
+
+
+def fetch_source(brand, url, timeout, public_only):
+    if BRAND_CONFIGS[brand]["parser"] == "shopify":
+        result = fetch_public_shopify(url, brand, timeout)
+        if result["success"] or public_only:
+            return result
+    if public_only:
+        return {"url": url, "success": False, "content": "", "elapsed": 0,
+                "error": "No verified public catalog configured"}
+    if not shutil.which(os.environ.get("BROWSER_ACT_BIN", "browser-act")):
+        return {"url": url, "success": False, "content": "", "elapsed": 0,
+                "error": "BrowserAct executable missing"}
+    return call_stealth_extract(url, timeout)
+
+
 def call_stealth_extract(url: str, timeout: int = STEALTH_TIMEOUT) -> dict[str, Any]:
     """Call browser-act stealth-extract with retry on 429."""
     last_error = ""
@@ -239,7 +337,7 @@ def call_stealth_extract(url: str, timeout: int = STEALTH_TIMEOUT) -> dict[str, 
 
             if result.returncode != 0:
                 return {"url": url, "success": False,
-                        "error": err[:400], "elapsed": elapsed, "content": ""}
+                        "error": "BrowserAct nonzero exit (check CLI version/authentication)", "elapsed": elapsed, "content": ""}
 
             # Clean output — skip warning lines at the top
             lines = output.split("\n")
@@ -820,13 +918,15 @@ def main():
                     help=f"Seconds per stealth-extract (default {STEALTH_TIMEOUT})")
     ap.add_argument("--sequential", action="store_true",
                     help="Scrape URLs one-at-a-time (avoids rate limits)")
+    ap.add_argument("--public-only", action="store_true",
+                    help="Use only direct, verified public USD catalogs (no BrowserAct)")
     ap.add_argument("--save-raw", type=str,
                     help="Save raw markdown output to directory for debugging")
     args = ap.parse_args()
 
     print("=" * 62)
     print("  MOZA Competitor Price Monitor — Price Update Tool")
-    print(f"  Engine: BrowserAct stealth-extract v1.2.1")
+    print("  Engine: public USD catalogs" + ("" if args.public_only else " + optional BrowserAct"))
     print(f"  Started: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
     print("=" * 62)
 
@@ -858,9 +958,6 @@ def main():
     if not all_urls:
         print("No configured sources for requested brands; existing prices unchanged.", file=sys.stderr)
         return 1
-    if not shutil.which(os.environ.get("BROWSER_ACT_BIN", "browser-act")):
-        print("BrowserAct executable missing. Install/configure it or set BROWSER_ACT_BIN; no prices changed.", file=sys.stderr)
-        return 1
     if not existing:
         print("No existing products parsed; refusing to modify file.", file=sys.stderr)
         return 1
@@ -874,7 +971,7 @@ def main():
 
     if args.sequential:
         for brand, url in all_urls:
-            r = call_stealth_extract(url, args.timeout)
+            r = fetch_source(brand, url, args.timeout, args.public_only)
             scrape_results.setdefault(brand, []).append(r)
             status = "✅" if r["success"] else "❌"
             clen = len(r["content"]) if r["success"] else 0
@@ -885,7 +982,7 @@ def main():
         with ThreadPoolExecutor(max_workers=4) as ex:
             futures = {}
             for brand, url in all_urls:
-                f = ex.submit(call_stealth_extract, url, args.timeout)
+                f = ex.submit(fetch_source, brand, url, args.timeout, args.public_only)
                 futures[f] = (brand, url)
 
             for f in as_completed(futures):
@@ -921,7 +1018,7 @@ def main():
         extracted: list[dict] = []
         for r in results:
             if r["success"]:
-                extracted += extract_prices(
+                extracted += r["products"] if "products" in r else extract_prices(
                     r["content"], brand, cfg["parser"], source_url=r["url"]
                 )
 
@@ -936,7 +1033,7 @@ def main():
 
         matched = 0
         unmatched: list[dict] = []
-        for ep in extracted[:80]:
+        for ep in extracted:
             # For multi-page brands, filter candidates by URL category
             src_url = ep.get("source_url", "")
             candidates = existing
@@ -950,8 +1047,9 @@ def main():
                         if p["brand"] == brand
                         and any(kw in p.get("cat", "").lower() for kw in hint_kws)
                     ]
-            match = match_product(ep["name"], candidates, brand,
-                                  source_url=src_url)
+            match = (match_public_product(ep["name"], candidates, brand)
+                     if ep.get("public_catalog") else
+                     match_product(ep["name"], candidates, brand, source_url=src_url))
             if match:
                 price = ep.get("price")
                 if not isinstance(price, (int, float)) or not math.isfinite(price) or price <= 0:
@@ -963,6 +1061,7 @@ def main():
             else:
                 unmatched.append(ep)
 
+        print(f"     Verified matches: {matched}/{len(extracted)}")
         if matched == 0:
             print(f"     ⚠️  0 of {len(extracted)} matched to known products")
         elif unmatched:
@@ -985,7 +1084,7 @@ def main():
                                 "old_price": product["price"], "new_price": price,
                                 "scraped_name": scraped_name})
     failed = sorted(brand for brand, cfg in brands.items()
-                    if cfg["urls"] and brand not in verified_brands)
+                    if brand not in verified_brands)
     if not verified_brands:
         print("No verified product matches. Existing prices retained.", file=sys.stderr)
         return 1

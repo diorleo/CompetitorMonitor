@@ -29,22 +29,9 @@ jobs:
       with:
         python-version: '3.12'
     
-    - name: Install tested BrowserAct CLI
-      run: python -m pip install browser-act-cli==1.6.4
+    - name: Run verified public catalog update
+      run: python scripts/update_prices.py --public-only --sequential --timeout 25
 
-    - name: Configure BrowserAct
-      env:
-        BROWSER_ACT_API_KEY: ${{ secrets.BROWSER_ACT_API_KEY }}
-      run: |
-        if [ -z "$BROWSER_ACT_API_KEY" ]; then
-          echo "::error::Configure the BROWSER_ACT_API_KEY repository secret."
-          exit 1
-        fi
-        browser-act auth set "$BROWSER_ACT_API_KEY" >/dev/null
-
-    - name: Run price update script
-      run: python scripts/update_prices.py --sequential
-    
     - name: Check for changes
       id: check_changes
       run: |

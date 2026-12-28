@@ -18,5 +18,10 @@ def prices():
     return send_from_directory(ROOT / "data", "prices.js", max_age=0)
 
 
+@app.get("/vendor/chart.umd.min.js")
+def chart_js():
+    return send_from_directory(ROOT / "vendor", "chart.umd.min.js")
+
+
 if __name__ == "__main__":
     app.run(host="0.0.0.0", port=int(os.environ.get("PORT", 8080)))
