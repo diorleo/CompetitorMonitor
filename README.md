@@ -7,7 +7,7 @@
 - 📊 **多维度价格对比** — Wheel Base / Steering Wheel / Pedals / Bundle / Flight Sim 全品类
 - 🏆 **竞争力洞察** — 自动计算 $/Nm 价值比、价格区间、品牌定位
 - 📥 **导出 CSV** — 一键导出所有产品数据
-- 🔄 **每月自动更新** — GitHub Actions 定时运行价格更新脚本
+- 🔄 **每月自动检查** — GitHub Actions 定时运行价格更新脚本
 
 ## 项目结构
 
@@ -61,3 +61,21 @@ GitHub Actions 每月 1 日自动运行 `scripts/update_prices.py`：
 ## 许可
 
 MIT License
+
+
+## 自动检查配置与数据质量
+
+1. 在 GitHub 仓库 Settings → Secrets and variables → Actions 中添加 `BROWSER_ACT_API_KEY`（BrowserAct 账号的 API key）。工作流自动安装固定版本 `browser-act-cli==1.6.4` 并配置身份。
+2. 如使用 Render Deploy Hook，可添加 `RENDER_DEPLOY_HOOK_URL`；更新价格提交后可触发部署。
+3. 在 Actions 手动运行 Monthly Price Update 进行首次端到端验证。第三方来源不可用时保留旧报价；程序不把无匹配、抓取错误、冲突价格当成成功更新。
+4. 页面显示最后记录价格的月份及最近检查的匹配覆盖率，未匹配的报价不是新验证价格。
+5. 本地运行 `python scripts/update_prices.py --dry-run --brand MOZA` 前需安装并配置 BrowserAct。也可以通过 `BROWSER_ACT_BIN` 指定可执行文件。
+
+### 离线回归测试
+
+```bash
+python -m pip install -r requirements.txt
+python -m unittest discover -s tests -v
+```
+
+测试覆盖公开静态路由、模糊匹配、价格合法性及失败时不写文件。实时价格检查需要可用 API key 和来源访问权限。

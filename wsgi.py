@@ -1,18 +1,22 @@
-# Render deploy: v2.1 — 2026-07-07
-from flask import Flask, send_from_directory
+"""Serve only the public dashboard and its generated price data."""
 import os
+from pathlib import Path
+from flask import Flask, send_from_directory
 
-app = Flask(__name__, static_folder='.')
+ROOT = Path(__file__).resolve().parent
+app = Flask(__name__, static_folder=None)
 
-@app.route('/')
+
+@app.get("/")
+@app.get("/index.html")
 def index():
-    return send_from_directory('.', 'index.html')
+    return send_from_directory(ROOT, "index.html")
 
-@app.route('/<path:path>')
-def static_files(path):
-    if os.path.exists(path):
-        return send_from_directory('.', path)
-    return send_from_directory('.', 'index.html')
 
-if __name__ == '__main__':
-    app.run(host='0.0.0.0', port=int(os.environ.get('PORT', 8080)))
+@app.get("/data/prices.js")
+def prices():
+    return send_from_directory(ROOT / "data", "prices.js", max_age=0)
+
+
+if __name__ == "__main__":
+    app.run(host="0.0.0.0", port=int(os.environ.get("PORT", 8080)))

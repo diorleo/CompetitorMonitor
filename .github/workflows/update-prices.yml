@@ -6,11 +6,17 @@ on:
     - cron: '0 2 1 * *'
   workflow_dispatch:  # Allow manual trigger
 
+concurrency:
+  group: competitor-price-update
+  cancel-in-progress: false
+
 jobs:
   update-prices:
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     permissions:
       contents: write
+      issues: write
     
     steps:
     - name: Checkout repository
@@ -23,15 +29,28 @@ jobs:
       with:
         python-version: '3.12'
     
-    - name: Run price update script
+    - name: Install tested BrowserAct CLI
+      run: python -m pip install browser-act-cli==1.6.4
+
+    - name: Configure BrowserAct
+      env:
+        BROWSER_ACT_API_KEY: ${{ secrets.BROWSER_ACT_API_KEY }}
       run: |
-        cd scripts
-        python update_prices.py
+        if [ -z "$BROWSER_ACT_API_KEY" ]; then
+          echo "::error::Configure the BROWSER_ACT_API_KEY repository secret."
+          exit 1
+        fi
+        browser-act auth set "$BROWSER_ACT_API_KEY" >/dev/null
+
+    - name: Run price update script
+      run: python scripts/update_prices.py --sequential
     
     - name: Check for changes
       id: check_changes
       run: |
-        git diff --exit-code data/prices.js || echo "changes=true" >> $GITHUB_OUTPUT
+        if ! git diff --quiet -- data/prices.js; then
+          echo "changes=true" >> "$GITHUB_OUTPUT"
+        fi
     
     - name: Commit and push if changed
       if: steps.check_changes.outputs.changes == 'true'
@@ -42,6 +61,15 @@ jobs:
         git commit -m "Auto-update prices $(date +'%Y-%m-%d')"
         git push
     
+    - name: Trigger deployment after data commit
+      if: steps.check_changes.outputs.changes == 'true'
+      env:
+        RENDER_DEPLOY_HOOK_URL: ${{ secrets.RENDER_DEPLOY_HOOK_URL }}
+      run: |
+        if [ -n "$RENDER_DEPLOY_HOOK_URL" ]; then
+          curl --fail --silent --show-error --max-time 30 -X POST "$RENDER_DEPLOY_HOOK_URL"
+        fi
+
     - name: Create issue if update failed
       if: failure()
       uses: actions/github-script@v7

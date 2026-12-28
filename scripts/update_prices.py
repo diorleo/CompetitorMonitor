@@ -21,6 +21,10 @@ Usage:
 """
 
 import json
+import math
+import shutil
+import tempfile
+from collections import defaultdict
 import os
 import re
 import subprocess
@@ -28,7 +32,7 @@ import sys
 import time
 import argparse
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any
 
 # ── Paths ──────────────────────────────────────────────────────────────
@@ -157,9 +161,20 @@ def read_prices_js() -> str:
         return f.read()
 
 
+def atomic_write(path: str, content: str) -> None:
+    """Never leave a half-written JavaScript or audit file."""
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(content)
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+
+
 def write_prices_js(content: str) -> None:
-    with open(PRICES_JS_PATH, "w", encoding="utf-8") as f:
-        f.write(content)
+    atomic_write(PRICES_JS_PATH, content)
 
 
 def parse_js_products(content: str) -> list[dict]:
@@ -193,9 +208,9 @@ def call_stealth_extract(url: str, timeout: int = STEALTH_TIMEOUT) -> dict[str, 
         try:
             result = subprocess.run(
                 [
-                    "browser-act", "stealth-extract", url,
+                    os.environ.get("BROWSER_ACT_BIN", "browser-act"), "stealth-extract", url,
                     "--content-type", "markdown",
-                    "--timeout", str(timeout * 1000),
+                    "--timeout", str(timeout),
                 ],
                 capture_output=True, text=True,
                 timeout=timeout + 20,
@@ -205,7 +220,7 @@ def call_stealth_extract(url: str, timeout: int = STEALTH_TIMEOUT) -> dict[str, 
             err = result.stderr.strip()
 
             # Check for 429 in error output
-            if "429" in err or "429" in output:
+            if result.returncode != 0 and re.search(r"\b429\b|Too Many Requests", err + "\n" + output, re.I):
                 if attempt < MAX_RETRIES:
                     delay = RETRY_DELAY_BASE * (2 ** (attempt - 1))
                     print(f"     ⏳ 429 rate-limited, retry {attempt}/{MAX_RETRIES} "
@@ -217,7 +232,7 @@ def call_stealth_extract(url: str, timeout: int = STEALTH_TIMEOUT) -> dict[str, 
                         "elapsed": elapsed, "content": ""}
 
             # Check for other HTTP errors
-            if "230404" in err or "404" in err:
+            if result.returncode != 0 and re.search(r"230404|\b404\b", err):
                 return {"url": url, "success": False,
                         "error": f"Page not found: {url}",
                         "elapsed": elapsed, "content": ""}
@@ -238,6 +253,8 @@ def call_stealth_extract(url: str, timeout: int = STEALTH_TIMEOUT) -> dict[str, 
                     break
             content = "\n".join(lines[clean_start:])
 
+            if not content.strip():
+                return {"url": url, "success": False, "content": "", "elapsed": elapsed, "error": "Empty response"}
             return {"url": url, "success": True, "content": content,
                     "elapsed": elapsed, "error": ""}
 
@@ -711,6 +728,9 @@ def match_product(extracted_name: str, existing: list[dict],
 
     # Pick candidate with highest score (category-matched preferred)
     candidates.sort(key=lambda x: x[1], reverse=True)
+    # Prefer no update over an ambiguous or weakly matched product.
+    if candidates[0][1] < 50 or (len(candidates) > 1 and candidates[0][1] - candidates[1][1] < 8):
+        return None
     return candidates[0][0]
 
 
@@ -733,19 +753,42 @@ def update_price_in_js(content: str, product: dict,
         rf"price:\s*)([\d.]+)"
     )
 
+    if not isinstance(new_price, (float, int)) or not math.isfinite(new_price) or new_price <= 0:
+        return content, False
     if abs(new_price - product["price"]) < 0.01:
         return content, False
 
-    new_content = re.sub(pattern, rf"\g<1>{new_price}", content)
-    return new_content, True
+    if len(list(re.finditer(pattern, content))) != 1:
+        return content, False
+    new_content = re.sub(pattern, lambda m: m.group(1) + str(new_price), content, count=1)
+    return new_content, new_content != content
 
 
 def update_timestamp(content: str) -> str:
-    now = datetime.now().strftime("%Y-%m")
-    return re.sub(
+    now = datetime.now(timezone.utc).strftime("%Y-%m")
+    content = re.sub(
         r"Last (?:manual|auto) update: \d{4}-\d{2}",
-        f"Last auto update: {now}", content,
-    )
+        f"Last auto update: {now}", content)
+    return re.sub(r"(const DATA_LAST_UPDATE = ')[^']+(')", lambda m: m[1] + now + m[2], content)
+
+
+def update_coverage(content, observations, brands):
+    """Record actual match coverage, not a claim that every price is fresh."""
+    matched = defaultdict(int)
+    for (brand, _, _), rows in observations.items():
+        if len({item[1] for item in rows}) == 1:
+            matched[brand] += 1
+    existing = parse_js_products(content)
+    status = {
+        "checked_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "brands": {brand: {"matched": matched[brand],
+                           "total": sum(p["brand"] == brand for p in existing)}
+                   for brand in brands},
+    }
+    declaration = "const DATA_CHECK_STATUS = " + json.dumps(status, ensure_ascii=True) + ";"
+    if re.search(r"^const DATA_CHECK_STATUS = .*;\s*$", content, re.M):
+        return re.sub(r"^const DATA_CHECK_STATUS = .*;\s*$", lambda _: declaration, content, flags=re.M)
+    return content.rstrip() + "\n" + declaration + "\n"
 
 
 def load_scraper_log() -> dict:
@@ -760,8 +803,7 @@ def load_scraper_log() -> dict:
 
 def save_scraper_log(log: dict) -> None:
     os.makedirs(os.path.dirname(SCRAPER_LOG_PATH), exist_ok=True)
-    with open(SCRAPER_LOG_PATH, "w", encoding="utf-8") as f:
-        json.dump(log, f, indent=2, ensure_ascii=False)
+    atomic_write(SCRAPER_LOG_PATH, json.dumps(log, indent=2, ensure_ascii=False))
 
 
 # ── Main ───────────────────────────────────────────────────────────────
@@ -813,6 +855,16 @@ def main():
         for u in cfg["urls"]:
             all_urls.append((brand, u))
 
+    if not all_urls:
+        print("No configured sources for requested brands; existing prices unchanged.", file=sys.stderr)
+        return 1
+    if not shutil.which(os.environ.get("BROWSER_ACT_BIN", "browser-act")):
+        print("BrowserAct executable missing. Install/configure it or set BROWSER_ACT_BIN; no prices changed.", file=sys.stderr)
+        return 1
+    if not existing:
+        print("No existing products parsed; refusing to modify file.", file=sys.stderr)
+        return 1
+
     # ── Scrape ──
     mode = "sequential" if args.sequential else "parallel"
     print(f"\n  🔍 Scraping {len(all_urls)} URLs ({mode}, "
@@ -861,6 +913,8 @@ def main():
     # ── Parse ──
     print(f"\n  📊 Parsing extracted prices...")
     all_updates: list[dict] = []
+    observations = defaultdict(list)
+    verified_brands = set()
 
     for brand, cfg in brands.items():
         results = scrape_results.get(brand, [])
@@ -899,17 +953,13 @@ def main():
             match = match_product(ep["name"], candidates, brand,
                                   source_url=src_url)
             if match:
+                price = ep.get("price")
+                if not isinstance(price, (int, float)) or not math.isfinite(price) or price <= 0:
+                    continue
                 matched += 1
-                if abs(ep["price"] - match["price"]) > 0.01:
-                    all_updates.append({
-                        "brand": brand,
-                        "product": match["name"],
-                        "old_price": match["price"],
-                        "new_price": ep["price"],
-                        "scraped_name": ep["name"],
-                    })
-                    print(f"     🔄 {match['name'][:50]:50s}  "
-                          f"${match['price']:>8.2f} → ${ep['price']:>8.2f}")
+                verified_brands.add(brand)
+                key = (brand, match["cat"], match["name"])
+                observations[key].append((match, round(price, 2), ep["name"]))
             else:
                 unmatched.append(ep)
 
@@ -920,12 +970,36 @@ def main():
                   + ", ".join(p["name"][:40] for p in unmatched[:5])
                   + (f" (+{len(unmatched)-5} more)" if len(unmatched) > 5 else ""))
 
+    # Multiple pages may disagree on a variant's price. Do not pick whichever
+    # happened to finish last; keep the published value until conflict is resolved.
+    conflicts = 0
+    for (brand, category, name), items in observations.items():
+        prices = {item[1] for item in items}
+        if len(prices) != 1:
+            conflicts += 1
+            print(f"  ⚠️ Conflicting prices for {brand} / {name}; unchanged")
+            continue
+        product, price, scraped_name = items[0]
+        if abs(price - product["price"]) >= 0.01:
+            all_updates.append({"brand": brand, "category": category, "product": name,
+                                "old_price": product["price"], "new_price": price,
+                                "scraped_name": scraped_name})
+    failed = sorted(brand for brand, cfg in brands.items()
+                    if cfg["urls"] and brand not in verified_brands)
+    if not verified_brands:
+        print("No verified product matches. Existing prices retained.", file=sys.stderr)
+        return 1
+    if failed:
+        print("Brands not verified (old prices retained): " + ", ".join(failed))
+    if conflicts:
+        print(f"{conflicts} conflicting matches skipped.")
+
     # ── Summary ──
     print(f"\n  {'─' * 60}")
     print(f"  📝 {len(all_updates)} price changes detected\n")
 
     if not all_updates:
-        print("  ✅ All prices up to date.")
+        print("  No changes among verified matches; unverified prices were retained.")
     else:
         for u in all_updates:
             diff = u["new_price"] - u["old_price"]
@@ -938,34 +1012,30 @@ def main():
     if args.dry_run:
         print(f"\n  🧪 DRY RUN — no files written.")
         print(f"  Would update {len(all_updates)} prices.")
-    elif all_updates:
-        print(f"\n  💾 Applying {len(all_updates)} updates...")
+    else:
         new_content = current
+        applied = []
         for u in all_updates:
             for p in existing:
-                if p["brand"] == u["brand"] and p["name"] == u["product"]:
+                if p["brand"] == u["brand"] and p["cat"] == u["category"] and p["name"] == u["product"]:
                     nc, changed = update_price_in_js(new_content, p, u["new_price"])
                     if changed:
                         new_content = nc
                         p["price"] = u["new_price"]
+                        applied.append(u)
                     break
-
-        new_content = update_timestamp(new_content)
+        if applied:
+            new_content = update_timestamp(new_content)
+        new_content = update_coverage(new_content, observations, brands)
         write_prices_js(new_content)
-        print(f"  ✅ Written to data/prices.js")
-
         log = load_scraper_log()
         log["runs"].append({
-            "timestamp": datetime.now().isoformat(),
-            "brands": len(brands),
-            "updates": all_updates,
+            "timestamp": datetime.now(timezone.utc).isoformat(), "brands": len(brands),
+            "updates": applied, "unverified_brands": failed, "conflicts": conflicts,
         })
         log["runs"] = log["runs"][-30:]
         save_scraper_log(log)
-        print(f"  ✅ Logged to data/scraper_log.json")
-    else:
-        print(f"\n  ✅ No changes — prices.js is current.")
-
+        print(f"Applied {len(applied)} changes; saved coverage and audit log.")
     print(f"\n  {'=' * 62}")
     print(f"  Done: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
     print(f"  {'=' * 62}")
