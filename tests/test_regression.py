@@ -101,7 +101,8 @@ class TestCompetitor(unittest.TestCase):
         self.assertEqual(update.has_verified_observations(observations),{"Fanatec"})
 
     @patch.object(update.shutil, "which", return_value=None)
-    def test_missing_cli_fails_without_writing(self, which):
+    @patch.object(update, "fetch_public_jsonld", return_value={"success":False,"url":"https://www.logitechg.com/en-us/products/driving.html","content":"","elapsed":0,"error":"No structured USD offers"})
+    def test_missing_cli_fails_without_writing(self, jsonld, which):
         with patch.object(sys, "argv", ["update", "--brand", "Logitech", "--public-only"]), \
              patch.object(update, "write_prices_js") as write:
             self.assertEqual(update.main(),1)

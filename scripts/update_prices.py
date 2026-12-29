@@ -79,6 +79,7 @@ BRAND_CONFIGS: dict[str, dict] = {
             "https://www.logitechg.com/en-us/products/driving.html",
         ],
         "parser": "logitech",
+        "public_strategy": "jsonld",
     },
     "Thrustmaster": {
         # NOTE: eshop.thrustmaster.com is blocked by reCAPTCHA.
@@ -354,12 +355,18 @@ def parse_public_jsonld(html, url, brand):
                     if availability and not str(availability).endswith("/InStock"):
                         continue
                     try:
+                        if isinstance(offer["price"], bool):
+                            continue
                         price = float(offer["price"])
                     except (KeyError, ValueError, TypeError):
                         continue
                     actual_url = urljoin(url, str(offer.get("url") or node.get("url") or url))
                     listing = urlsplit(actual_url)
-                    if listing.scheme != "https" or listing.netloc != origin.netloc or not ("/products/" in listing.path or "/us/en/p/" in listing.path):
+                    product_path = ("/products/" in listing.path or "/us/en/p/" in listing.path)
+                    if brand == "Logitech":
+                        # A product detail path, not the driving category page.
+                        product_path = bool(re.fullmatch(r"/en-us/products/driving/[^/]+\.html", listing.path))
+                    if listing.scheme != "https" or listing.netloc != origin.netloc or not product_path:
                         continue
                     if not math.isfinite(price) or price <= 0:
                         continue
@@ -408,6 +415,8 @@ def parse_public_variants(batch, url, brand):
             if not isinstance(variant, dict) or variant.get("available") is not True:
                 continue
             try:
+                if isinstance(variant.get("price"), bool):
+                    continue
                 price = float(variant.get("price"))
             except (TypeError, ValueError):
                 continue
@@ -1031,7 +1040,7 @@ def update_price_in_js(content: str, product: dict,
         rf"price:\s*)([\d.]+)"
     )
 
-    if not isinstance(new_price, (float, int)) or not math.isfinite(new_price) or new_price <= 0:
+    if isinstance(new_price, bool) or not isinstance(new_price, (float, int)) or not math.isfinite(new_price) or new_price <= 0:
         return content, False
     if abs(new_price - product["price"]) < 0.01:
         return content, False
@@ -1050,22 +1059,48 @@ def update_timestamp(content: str) -> str:
     return re.sub(r"(const DATA_LAST_UPDATE = ')[^']+(')", lambda m: m[1] + now + m[2], content)
 
 
-def update_coverage(content, observations, brands):
-    """Record actual match coverage, not a claim that every price is fresh."""
+def build_check_status(content, observations, brands, scrape_results=None):
+    """Per-SKU evidence of what the current check did (or did not) verify."""
     matched, conflicts = defaultdict(int), defaultdict(int)
-    for (brand, _, _), rows in observations.items():
-        if len({item[1] for item in rows}) == 1:
-            matched[brand] += 1
-        elif rows:
-            conflicts[brand] += 1
     existing = catalog_index(content)
-    status = {
+    products = []
+    for key, product in sorted(existing.items()):
+        brand, category, name = key
+        if brand not in brands:
+            state, quote = "not_checked", None
+        else:
+            rows = observations.get(key, [])
+            prices = {item[1] for item in rows}
+            if len(prices) == 1:
+                matched[brand] += 1
+                state, quote = "verified", next(iter(prices))
+            elif prices:
+                conflicts[brand] += 1
+                state, quote = "conflict", None
+            else:
+                state, quote = "unverified", None
+        row = {"brand": brand, "category": category, "name": name,
+               "status": state, "verified_price": quote}
+        if state == "verified":
+            row["sources"] = sorted({item[3] for item in observations.get(key, [])
+                                     if len(item) > 3 and item[3]})
+        products.append(row)
+    scrape_results = scrape_results or {}
+    return {
         "checked_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "brands": {brand: {"matched": matched[brand],
                            "conflicts": conflicts[brand],
-                           "total": sum(p["brand"] == brand for p in existing.values())}
+                           "total": sum(p["brand"] == brand for p in existing.values()),
+                           "sources_attempted": len(scrape_results.get(brand, [])),
+                           "sources_succeeded": sum(bool(r.get("success")) for r in scrape_results.get(brand, []))}
                    for brand in brands},
+        "products": products,
     }
+
+
+def update_coverage(content, observations, brands, scrape_results=None):
+    """Record actual match coverage, not a claim that every price is fresh."""
+    status = build_check_status(content, observations, brands, scrape_results)
     declaration = "const DATA_CHECK_STATUS = " + json.dumps(status, ensure_ascii=True) + ";"
     if re.search(r"^const DATA_CHECK_STATUS = .*;\s*$", content, re.M):
         return re.sub(r"^const DATA_CHECK_STATUS = .*;\s*$", lambda _: declaration, content, flags=re.M)
@@ -1238,11 +1273,18 @@ def main():
                      match_product(ep["name"], candidates, brand, source_url=src_url))
             if match:
                 price = ep.get("price")
-                if not isinstance(price, (int, float)) or not math.isfinite(price) or price <= 0:
+                if isinstance(price, bool) or not isinstance(price, (int, float)) or not math.isfinite(price) or price <= 0:
                     continue
                 matched += 1
                 key = (brand, match["cat"], match["name"])
-                observations[key].append((match, round(price, 2), ep["name"]))
+                evidence_url = ep.get("listing_url") or src_url
+                # Only store public HTTPS source URLs, without tracking queries.
+                try:
+                    parsed_url = urlsplit(evidence_url)
+                    source = f"https://{parsed_url.hostname}{parsed_url.path}" if parsed_url.scheme == "https" and parsed_url.hostname else ""
+                except (ValueError, TypeError):
+                    source = ""
+                observations[key].append((match, round(price, 2), ep["name"], source))
             else:
                 unmatched.append(ep)
 
@@ -1263,7 +1305,7 @@ def main():
             conflicts += 1
             print(f"  ⚠️ Conflicting prices for {brand} / {name}; unchanged")
             continue
-        product, price, scraped_name = items[0]
+        product, price, scraped_name = items[0][:3]
         if abs(price - product["price"]) >= 0.01:
             all_updates.append({"brand": brand, "category": category, "product": name,
                                 "old_price": product["price"], "new_price": price,
@@ -1271,6 +1313,8 @@ def main():
     verified_brands = has_verified_observations(observations)
     failed = sorted(brand for brand, cfg in brands.items()
                     if brand not in verified_brands)
+    audit = build_check_status(current, observations, brands, scrape_results)
+    print("Coverage summary: " + json.dumps(audit["brands"], ensure_ascii=True, sort_keys=True))
     if not verified_brands:
         print("No verified product matches. Existing prices retained.", file=sys.stderr)
         return 1
@@ -1310,7 +1354,7 @@ def main():
                     break
         if applied:
             new_content = update_timestamp(new_content)
-        new_content = update_coverage(new_content, observations, brands)
+        new_content = update_coverage(new_content, observations, brands, scrape_results)
         try:
             if len(applied) != len(all_updates):
                 raise ValueError("A planned price change could not be applied")
@@ -1322,7 +1366,7 @@ def main():
         log = load_scraper_log()
         log["runs"].append({
             "timestamp": datetime.now(timezone.utc).isoformat(), "brands": len(brands),
-            "updates": applied, "unverified_brands": failed, "conflicts": conflicts,
+            "updates": applied, "unverified_brands": failed, "conflicts": conflicts, "coverage": audit,
         })
         log["runs"] = log["runs"][-30:]
         save_scraper_log(log)
