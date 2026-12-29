@@ -63,6 +63,43 @@ class TestCompetitor(unittest.TestCase):
         self.assertEqual(update.match_public_product("Alpha EVO Wheel Base 9nm",existing,"Simagic",ep),existing[0])
         self.assertIsNone(update.match_public_product("Alpha EVO Wheel Base 9nm + GT Neo",existing,"Simagic",{**ep,"variant_title":"EVO Sport 9nm+GT Neo"}))
 
+    def test_catalog_guard_and_coverage_status(self):
+        content = update.read_prices_js()
+        rows = update.catalog_index(content)
+        p = next(iter(rows.values()))
+        candidate, ok = update.update_price_in_js(content, p, p["price"] + 1)
+        self.assertTrue(ok)
+        changes = [{"brand":p["brand"],"category":p["cat"],"product":p["name"],
+                    "old_price":p["price"],"new_price":p["price"]+1}]
+        update.validate_catalog_update(content,candidate,changes)
+        with self.assertRaisesRegex(ValueError,"Unexpected price"):
+            update.validate_catalog_update(content,candidate,[])
+        with self.assertRaises(ValueError):
+            update.catalog_index(content.replace("price: 259,", "price: NaN,", 1))
+        c = app.test_client()
+        status = c.get("/api/coverage").json
+        self.assertEqual(status["total_products"],len(rows))
+        self.assertEqual(status["verification_available"],status["last_check"] is not None)
+
+    def test_all_conflicting_observations_never_write(self):
+        p = next(iter(update.catalog_index(update.read_prices_js()).values()))
+        fixture = {"success":True,"content":"fixture","elapsed":0,"url":"https://example.com",
+                   "products":[{"name":p["name"],"price":100,"public_catalog":True},
+                               {"name":p["name"],"price":200,"public_catalog":True}]}
+        with patch.object(sys,"argv",["update","--brand","MOZA","--public-only","--sequential"]), \
+                patch.object(update,"fetch_source",return_value=fixture), \
+                patch.object(update,"match_public_product",return_value=p), \
+                patch.object(update,"write_prices_js") as write, \
+                patch.object(update,"save_scraper_log") as log:
+            self.assertEqual(update.main(),1)
+            write.assert_not_called()
+            log.assert_not_called()
+
+    def test_conflicting_brand_not_counted_as_verified(self):
+        observations = {("MOZA","Bundle","A"):[({},100,"A"),({},200,"A")],
+                        ("Fanatec","Base","B"):[({},100,"B"),({},100,"B")]}
+        self.assertEqual(update.has_verified_observations(observations),{"Fanatec"})
+
     @patch.object(update.shutil, "which", return_value=None)
     def test_missing_cli_fails_without_writing(self, which):
         with patch.object(sys, "argv", ["update", "--brand", "Logitech", "--public-only"]), \

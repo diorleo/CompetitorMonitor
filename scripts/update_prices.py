@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """
 Price update script for MOZA Competitor Price Monitor.
-Uses BrowserAct stealth-extract to fetch live USD prices from official brand websites.
+Fetch verified live USD prices from accessible official brand websites.
 
 Features:
-- Parallel stealth extraction across 8 brand websites via BrowserAct
-- Anti-bot bypass with stealth browser engine
+- Public catalog and structured-offer collection; optional authorized BrowserAct
+- No public-source access restriction bypass
 - Site-specific price parsers (Shopify, Logitech, Fanatec, Thrustmaster)
 - Retry with exponential backoff on 429 rate limits
 - Sale price detection (prefers current sale price over original)
@@ -178,6 +178,8 @@ def atomic_write(path: str, content: str) -> None:
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             f.write(content)
+            f.flush()
+            os.fsync(f.fileno())
         os.replace(tmp, path)
     finally:
         if os.path.exists(tmp):
@@ -209,6 +211,49 @@ def parse_js_products(content: str) -> list[dict]:
                 "note": pm.group(5),
             })
     return products
+
+
+def catalog_index(content):
+    """Validate every parsed price and reject ambiguous catalog identities."""
+    products = parse_js_products(content)
+    row_count = 0
+    for name in ("RACING_PRODUCTS", "FLIGHT_PRODUCTS"):
+        sections = re.findall(rf"const {name} = \[(.*?)\];", content, re.DOTALL)
+        if len(sections) != 1:
+            raise ValueError(f"Missing or duplicated catalog array: {name}")
+        row_count += len(re.findall(r"\{\s*brand\s*:", sections[0]))
+    if not products or row_count != len(products):
+        raise ValueError("Empty or partially unreadable catalog")
+    by_key = {}
+    for p in products:
+        key = (p["brand"], p["cat"], p["name"])
+        if key in by_key or not math.isfinite(p["price"]) or p["price"] <= 0:
+            raise ValueError(f"Duplicate product or invalid price: {key}")
+        by_key[key] = p
+    return by_key
+
+
+def validate_catalog_update(before, after, updates):
+    """Require the exact same inventory, notes and only explicitly accepted price changes."""
+    original, candidate = catalog_index(before), catalog_index(after)
+    if original.keys() != candidate.keys():
+        raise ValueError("Product catalog changed during price-only update")
+    expected = {}
+    for row in updates:
+        key = (row["brand"], row["category"], row["product"])
+        if key in expected or key not in original:
+            raise ValueError("Duplicate or unknown planned price change")
+        if abs(original[key]["price"] - row["old_price"]) >= 0.01:
+            raise ValueError("Old price mismatch in update")
+        expected[key] = row["new_price"]
+    for key, row in original.items():
+        if candidate[key]["note"] != row["note"] or candidate[key]["price"] != expected.get(key, row["price"]):
+            raise ValueError("Unexpected price or note change")
+
+
+def has_verified_observations(observations):
+    """Only non-conflicting observations count, not raw candidate matches."""
+    return {key[0] for key, rows in observations.items() if rows and len({r[1] for r in rows}) == 1}
 
 
 def public_identity(name, brand):
@@ -1007,15 +1052,18 @@ def update_timestamp(content: str) -> str:
 
 def update_coverage(content, observations, brands):
     """Record actual match coverage, not a claim that every price is fresh."""
-    matched = defaultdict(int)
+    matched, conflicts = defaultdict(int), defaultdict(int)
     for (brand, _, _), rows in observations.items():
         if len({item[1] for item in rows}) == 1:
             matched[brand] += 1
-    existing = parse_js_products(content)
+        elif rows:
+            conflicts[brand] += 1
+    existing = catalog_index(content)
     status = {
         "checked_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "brands": {brand: {"matched": matched[brand],
-                           "total": sum(p["brand"] == brand for p in existing)}
+                           "conflicts": conflicts[brand],
+                           "total": sum(p["brand"] == brand for p in existing.values())}
                    for brand in brands},
     }
     declaration = "const DATA_CHECK_STATUS = " + json.dumps(status, ensure_ascii=True) + ";"
@@ -1043,7 +1091,7 @@ def save_scraper_log(log: dict) -> None:
 
 def main():
     ap = argparse.ArgumentParser(
-        description="MOZA Price Monitor — Update via BrowserAct stealth-extract"
+        description="MOZA Price Monitor — verified public USD catalogs"
     )
     ap.add_argument("--dry-run", action="store_true",
                     help="Preview only, no files written")
@@ -1080,7 +1128,11 @@ def main():
     # Read existing data
     print("\n  📖 Reading prices.js...")
     current = read_prices_js()
-    existing = parse_js_products(current)
+    try:
+        existing = list(catalog_index(current).values())
+    except ValueError as exc:
+        print(f"Invalid catalog: {exc}; no files written", file=sys.stderr)
+        return 1
     print(f"  Loaded {len(existing)} products across "
           f"{len(set(p['brand'] for p in existing))} brands")
 
@@ -1146,7 +1198,6 @@ def main():
     print(f"\n  📊 Parsing extracted prices...")
     all_updates: list[dict] = []
     observations = defaultdict(list)
-    verified_brands = set()
 
     for brand, cfg in brands.items():
         results = scrape_results.get(brand, [])
@@ -1190,13 +1241,12 @@ def main():
                 if not isinstance(price, (int, float)) or not math.isfinite(price) or price <= 0:
                     continue
                 matched += 1
-                verified_brands.add(brand)
                 key = (brand, match["cat"], match["name"])
                 observations[key].append((match, round(price, 2), ep["name"]))
             else:
                 unmatched.append(ep)
 
-        print(f"     Verified matches: {matched}/{len(extracted)}")
+        print(f"     Candidate matches (before conflict resolution): {matched}/{len(extracted)}")
         if matched == 0:
             print(f"     ⚠️  0 of {len(extracted)} matched to known products")
         elif unmatched:
@@ -1218,6 +1268,7 @@ def main():
             all_updates.append({"brand": brand, "category": category, "product": name,
                                 "old_price": product["price"], "new_price": price,
                                 "scraped_name": scraped_name})
+    verified_brands = has_verified_observations(observations)
     failed = sorted(brand for brand, cfg in brands.items()
                     if brand not in verified_brands)
     if not verified_brands:
@@ -1255,12 +1306,18 @@ def main():
                     nc, changed = update_price_in_js(new_content, p, u["new_price"])
                     if changed:
                         new_content = nc
-                        p["price"] = u["new_price"]
                         applied.append(u)
                     break
         if applied:
             new_content = update_timestamp(new_content)
         new_content = update_coverage(new_content, observations, brands)
+        try:
+            if len(applied) != len(all_updates):
+                raise ValueError("A planned price change could not be applied")
+            validate_catalog_update(current, new_content, all_updates)
+        except ValueError as exc:
+            print(f"Catalog validation failed: {exc}; no prices written", file=sys.stderr)
+            return 1
         write_prices_js(new_content)
         log = load_scraper_log()
         log["runs"].append({
