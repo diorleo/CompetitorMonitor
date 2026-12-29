@@ -106,10 +106,16 @@ BRAND_CONFIGS: dict[str, dict] = {
         "parser": "shopify",
     },
     "Asetek": {
+        # Product links from the official US storefront; each provides a
+        # single explicit in-stock USD Offer, not the global product overview.
         "urls": [
-            "https://www.asetek.com/simsports/products/",
+            "https://www.asetek.com/simsports/us/product/initium-direct-drive-wheelbase-us/",
+            "https://www.asetek.com/simsports/us/product/initium-pedal-set/",
+            "https://www.asetek.com/simsports/us/product/initium-steering-wheel-pc/",
+            "https://www.asetek.com/simsports/us/product/initium-racing-bundle-us-pc/",
         ],
         "parser": "generic",
+        "public_strategy": "jsonld",
     },
     "VKB": {
         "urls": [
@@ -290,10 +296,44 @@ PUBLIC_ALIASES = {
     ("Fanatec", "gran-turismo-dd-pro-wheel-base-qr2-us", "Gran Turismo® DD PRO Wheel Base (8 Nm)", ""): "GT DD Pro (8Nm)",
     ("Virpil", "constellation-alpha-prime-r", "Constellation ALPHA Prime [R]", ""): "Alpha Prime Grip [R]",
     ("Virpil", "constellation-alpha-prime-l", "Constellation ALPHA Prime [L]", ""): "Alpha Prime Grip [L]",
+    # P3: exact product catalog evidence reviewed against the existing SKU.
+    ('Asetek', 'initium-direct-drive-wheelbase-us', 'Initium DD5.5 Wheelbase (US)', ''): 'Initium Direct Drive Base',
+    ('Asetek', 'initium-steering-wheel-pc', 'Initium Steering Wheel (PC)', ''): 'Initium Steering Wheel',
+    ('Asetek', 'initium-racing-bundle-us-pc', 'Initium Racing Bundle US (PC)', ''): 'Initium Racing Bundle (PC)',
+    ('MOZA', 'lamborghini-essenza-scv12-wheel', 'Essenza SCV12 Sim-Racing Steering Wheel', 'Default Title'): 'Lamborghini Essenza SCV12',
+    ('MOZA', 'ab9-base', 'MOZA AB9 FFB Base', 'Default Title'): 'AB9 FFB Base (12Nm)',
+    ('MOZA', 'ay210-ffb-yoke-bundle', 'MOZA AY210 Force Feedback Yoke Bundle', 'Default Title'): 'AY210 FFB Yoke Bundle',
+    ('MOZA', 'ay210-yoke-base', 'MOZA AY210 Yoke Base', 'Default Title'): 'AY210 FFB Yoke Base',
+    ('MOZA', 'crp2-pedals', 'MOZA CRP2 Load Cell Pedals (Throttle+Brake)', 'Default Title'): 'CRP2 Load Cell Pedals',
+    ('MOZA', 'esx-steering-wheel', 'MOZA ESX Steering Wheel for PC & Xbox', 'Default Title'): 'ESX Steering Wheel',
+    ('MOZA', 'ma3x-sidestick', 'MOZA MA3X Side Stick', 'Default Title'): 'MA3X Sidestick',
+    ('MOZA', 'mbooster-pedal-set', 'MOZA mBooster Active Pedal Set (with CRP2 Throttle)', 'Default Title'): 'mBooster Pedal Set',
+    ('MOZA', 'mfy-yoke', 'MOZA MFY Yoke Handle', 'Default Title'): 'MFY YOKE Grip',
+    ('MOZA', 'mhg-flightstick', 'MOZA MHG Flightstick', 'Default Title'): 'MHG Flight Stick',
+    ('MOZA', 'mtlp-panel', 'MOZA MTLP Panel', 'Default Title'): 'MTLP Take-off Landing Panel',
+    ('MOZA', 'mtp-throttle', 'MOZA MTP Throttle', 'Default Title'): 'MTP Throttle Panel',
+    ('MOZA', 'porsche-mission-r-wheel', 'MOZA Porsche Mission R Steering Wheel', 'Default Title'): 'Porsche MISSION R SW',
+    ('MOZA', 'r12-wheelbase', 'MOZA R12 V2 Direct Drive Wheel Base', 'Default Title'): 'R12 V2 Direct Drive (12Nm)',
+    ('MOZA', 'r21-ultra', 'MOZA R21 Ultra Direct Drive Wheel Base', 'Default Title'): 'R21 Ultra Direct Drive (21Nm)',
+    ('MOZA', 'r25-ultra', 'MOZA R25 Ultra True Torque Direct Drive Wheel Base', 'Default Title'): 'R25 Ultra True Torque (25Nm)',
+    ('MOZA', 'r3-racing-bundle-pc', 'MOZA R3 Racing Wheel and Pedals for PC', 'Default Title'): 'R3 Racing Bundle for PC',
+    ('MOZA', 'r3-racing-bundle-xbox', 'MOZA R3 Racing Wheel and Pedals for Xbox & PC', 'Default Title'): 'R3 Racing Bundle for XBOX & PC',
+    ('MOZA', 'r9-wheelbase', 'MOZA R9 V3 Direct Drive Wheel Base', 'Default Title'): 'R9 V3 Direct Drive (9Nm)',
+    ('MOZA', 'revuelto-sim-wheel', 'Revuelto Sim-Racing Steering Wheel', 'Default Title'): 'Lamborghini Revuelto',
+    ('Fanatec', 'csl-elite-steering-wheel-porsche-vision-gt', 'CSL Elite Steering Wheel Porsche Vision GT', ''): 'CSL Elite Porsche VGT',
+    ('Fanatec', 'podium-steering-wheel-bmw-m4-gt3', 'Podium Steering Wheel BMW M4 GT3', ''): 'Podium BMW M4 GT3',
+    ('PXN', 'pxn-vd10-wheel-base', 'PXN VD10 Wheel Base', 'Default Title'): 'VD10 Base (10Nm)',
+    ('PXN', 'pxn-vd10-w-cs-bundle-for-pc', 'PXN VD10+W CS R2', 'Default Title'): 'VD10+W CS R2 Bundle',
+    ('PXN', 'pxn-vd6-wheel-base', 'PXN VD6 Wheel Base', 'Default Title'): 'VD6 Base (6Nm)',
+    ('Honeycomb', 'alpha-flight-controls', 'ALPHA FLIGHT CONTROLS', 'Default Title'): 'Alpha Flight Controls Yoke',
+    ('VKB', 'gunfighter-mk-iv-base-only-us', 'Gunfighter Mk.IV - Base Only (US)', 'Default Title'): 'Gunfighter Mk.IV Base',
 }
 
 
 def match_public_product(name, existing, brand, observation=None):
+    if any(re.search(r"\b(?:refurb(?:ished)?|renewed|used|open[ -]box|pre[ -]owned)\b", str(value), re.I)
+           for value in (name, (observation or {}).get("source_title"), (observation or {}).get("handle"))):
+        return None
     if observation:
         key = (brand, observation.get("handle"), observation.get("source_title"), observation.get("variant_title", ""))
         target = PUBLIC_ALIASES.get(key)
@@ -351,8 +391,13 @@ def parse_public_jsonld(html, url, brand):
                 for offer in offers:
                     if not isinstance(offer,dict) or offer.get("@type") != "Offer" or offer.get("priceCurrency") != "USD":
                         continue
+                    if any(k in offer for k in ("lowPrice", "highPrice")):
+                        continue
                     availability = offer.get("availability")
                     if availability and not str(availability).endswith("/InStock"):
+                        continue
+                    condition = offer.get("itemCondition") or node.get("itemCondition")
+                    if condition and str(condition).rsplit("/", 1)[-1] != "NewCondition":
                         continue
                     try:
                         if isinstance(offer["price"], bool):
@@ -365,7 +410,10 @@ def parse_public_jsonld(html, url, brand):
                     product_path = ("/products/" in listing.path or "/us/en/p/" in listing.path)
                     if brand == "Logitech":
                         # A product detail path, not the driving category page.
-                        product_path = bool(re.fullmatch(r"/en-us/products/driving/[^/]+\.html", listing.path))
+                        product_path = bool(re.fullmatch(r"/en-us/(?:products/driving/[^/]+\.html|shop/p/[^/]+)/?", listing.path))
+                    elif brand == "Asetek":
+                        # Explicit US product detail only; forbid global or EU offers.
+                        product_path = bool(re.fullmatch(r"/simsports/us/product/[a-z0-9-]+/?", listing.path))
                     if listing.scheme != "https" or listing.netloc != origin.netloc or not product_path:
                         continue
                     if not math.isfinite(price) or price <= 0:
@@ -426,10 +474,19 @@ def parse_public_variants(batch, url, brand):
             name = str(product["title"])
             if title.casefold() not in {"", "default title"}:
                 name += " " + title
+            handle = product.get("handle")
+            variant_id = variant.get("id")
+            listing_url = None
+            origin = urlsplit(url)
+            if (isinstance(handle, str) and re.fullmatch(r"[a-z0-9][a-z0-9-]*", handle)
+                    and origin.scheme == "https" and origin.hostname and not origin.username and not origin.password):
+                listing_url = f"https://{origin.hostname}/products/{handle}"
+                if isinstance(variant_id, int) and not isinstance(variant_id, bool) and variant_id > 0:
+                    listing_url += f"?variant={variant_id}"
             products.append({"name": name, "price": price, "brand": brand,
-                             "source_url": url, "public_catalog": True,
-                             "handle": product.get("handle"), "source_title": str(product["title"]),
-                             "variant_title": title, "variant_id": variant.get("id")})
+                             "source_url": url, "listing_url": listing_url, "public_catalog": True,
+                             "handle": handle, "source_title": str(product["title"]),
+                             "variant_title": title, "variant_id": variant_id})
     return products
 
 
@@ -1059,6 +1116,21 @@ def update_timestamp(content: str) -> str:
     return re.sub(r"(const DATA_LAST_UPDATE = ')[^']+(')", lambda m: m[1] + now + m[2], content)
 
 
+def source_failure_reason(result):
+    """Stable source-level error classes without leaking response bodies."""
+    msg = str(result.get("error", "")).casefold()
+    match = re.search(r"http error (\d{3})", msg)
+    if match:
+        return f"HTTP {match.group(1)}"
+    for token, label in (("timed out", "timeout"), ("redirect", "unverified_redirect"),
+                         ("currency", "currency_not_verified"), ("no structured usd", "no_structured_usd_offer"),
+                         ("no verified public catalog", "no_public_catalog"),
+                         ("no available verified usd", "no_available_usd_offer")):
+        if token in msg:
+            return label
+    return "source_unavailable"
+
+
 def build_check_status(content, observations, brands, scrape_results=None):
     """Per-SKU evidence of what the current check did (or did not) verify."""
     matched, conflicts = defaultdict(int), defaultdict(int)
@@ -1092,7 +1164,10 @@ def build_check_status(content, observations, brands, scrape_results=None):
                            "conflicts": conflicts[brand],
                            "total": sum(p["brand"] == brand for p in existing.values()),
                            "sources_attempted": len(scrape_results.get(brand, [])),
-                           "sources_succeeded": sum(bool(r.get("success")) for r in scrape_results.get(brand, []))}
+                           "sources_succeeded": sum(bool(r.get("success")) for r in scrape_results.get(brand, [])),
+                           "candidates": sum(len(r.get("products", [])) for r in scrape_results.get(brand, []) if r.get("success")),
+                           "source_failures": [source_failure_reason(r) for r in scrape_results.get(brand, []) if not r.get("success")],
+                           "source_configured": bool(brands[brand].get("urls"))}
                    for brand in brands},
         "products": products,
     }
@@ -1282,6 +1357,10 @@ def main():
                 try:
                     parsed_url = urlsplit(evidence_url)
                     source = f"https://{parsed_url.hostname}{parsed_url.path}" if parsed_url.scheme == "https" and parsed_url.hostname else ""
+                    # Keep the verified variant identifier, never tracking parameters.
+                    variant_id = ep.get("variant_id")
+                    if source and isinstance(variant_id, int) and not isinstance(variant_id, bool) and variant_id > 0 and parsed_url.query == f"variant={variant_id}":
+                        source += f"?variant={variant_id}"
                 except (ValueError, TypeError):
                     source = ""
                 observations[key].append((match, round(price, 2), ep["name"], source))
