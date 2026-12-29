@@ -21,6 +21,10 @@ Usage:
 """
 
 import json
+import math
+import shutil
+import tempfile
+from collections import defaultdict
 import os
 import re
 import subprocess
@@ -28,8 +32,12 @@ import sys
 import time
 import argparse
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any
+from http.cookiejar import CookieJar
+from urllib.parse import urlsplit, urljoin
+from html.parser import HTMLParser
+from urllib.request import build_opener, HTTPCookieProcessor, Request
 
 # ── Paths ──────────────────────────────────────────────────────────────
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -58,10 +66,11 @@ BRAND_CONFIGS: dict[str, dict] = {
             "https://www.fanatec.com/us/en/c/add-ons",
         ],
         "parser": "fanatec",
+        "public_strategy": "jsonld",
     },
     "Simagic": {
         "urls": [
-            "https://simagic-usa.myshopify.com/collections/all",
+            "https://simagic.com/collections/all",
         ],
         "parser": "shopify",
     },
@@ -85,7 +94,7 @@ BRAND_CONFIGS: dict[str, dict] = {
     },
     "Thermaltake": {
         "urls": [
-            "https://thermaltakeusa.com/collections/racing-simulator",
+            "https://thermaltakeusa.com/collections/all",
         ],
         "parser": "shopify",
     },
@@ -103,15 +112,21 @@ BRAND_CONFIGS: dict[str, dict] = {
     },
     "VKB": {
         "urls": [
-            "https://www.vkbcontrollers.com/collections/all",
+            "https://vkbsimcontrollers.com/collections/all",
         ],
         "parser": "shopify",
     },
     "Virpil": {
         "urls": [
-            "https://virpil-controls.eu/shop",
+            "https://us.virpil-controls.com/products/warbrd-d-base",
+            "https://us.virpil-controls.com/products/mongoost-50cm3-base",
+            "https://us.virpil-controls.com/products/constellation-alpha-prime-r",
+            "https://us.virpil-controls.com/products/constellation-alpha-prime-l",
+            "https://us.virpil-controls.com/products/vpc-vmax-prime-throttle",
+            "https://us.virpil-controls.com/products/cdt-vmax-throttle",
         ],
         "parser": "generic",
+        "public_strategy": "jsonld",
     },
     "Winwing": {
         "urls": [
@@ -157,9 +172,20 @@ def read_prices_js() -> str:
         return f.read()
 
 
+def atomic_write(path: str, content: str) -> None:
+    """Never leave a half-written JavaScript or audit file."""
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(content)
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+
+
 def write_prices_js(content: str) -> None:
-    with open(PRICES_JS_PATH, "w", encoding="utf-8") as f:
-        f.write(content)
+    atomic_write(PRICES_JS_PATH, content)
 
 
 def parse_js_products(content: str) -> list[dict]:
@@ -185,6 +211,228 @@ def parse_js_products(content: str) -> list[dict]:
     return products
 
 
+def public_identity(name, brand):
+    """Conservative identity: keep all variants, sizes, generations and kit terms."""
+    text = name.casefold()
+    # A plus suffix is a product edition (DD+ is not DD).
+    text = re.sub(r"(?<=\w)\+", " plus ", text)
+    text = re.sub(r"\b" + re.escape(brand.casefold()) + r"\b", "", text)
+    text = re.sub(r"\((\d+)\s*nm\)", r" \1nm ", text)
+    text = re.sub(r"(?<=\d)\s+nm\b", "nm", text)
+    text = re.sub(r"\bwheel\s+base\b", "wheelbase", text)
+    text = re.sub(r"\b(?:racing|simulator|steering|simracing|sim)\b", "", text)
+    text = re.sub(r"\bpedals\b", "pedal", text)
+    return tuple(sorted(re.findall(r"[a-z0-9]+", text)))
+
+
+# Exact reviewed mappings: (brand, official handle, title, variant) ->
+# unchanged local catalog name. Never infer variant identity from price.
+PUBLIC_ALIASES = {
+    ("Simagic", "simagic-alpha-evo-wheel-base-9nm-12nm-18nm", "Alpha EVO Wheel Base – 9Nm/ 12Nm / 18Nm", "9nm"): "Alpha EVO Sport (9Nm)",
+    ("Simagic", "simagic-alpha-evo-wheel-base-9nm-12nm-18nm", "Alpha EVO Wheel Base – 9Nm/ 12Nm / 18Nm", "12nm"): "Alpha EVO (12Nm)",
+    ("Simagic", "simagic-alpha-evo-wheel-base-9nm-12nm-18nm", "Alpha EVO Wheel Base – 9Nm/ 12Nm / 18Nm", "18nm"): "Alpha EVO Pro (18Nm)",
+    ("Simagic", "simagic-alpha-evo-wheel-base-9nm-12nm-18nm", "Alpha EVO Wheel Base – 9Nm/ 12Nm / 18Nm", "EVO Sport 9nm+GT Neo"): "EVO Sport + GT Neo Bundle",
+    ("Simagic", "simagic-alpha-evo-ultra-28nm-direct-drive-wheel-base", "Alpha EVO Ultra 28Nm Direct Drive Wheel Base", "Default Title"): "Alpha EVO Ultra (28Nm)",
+    ("Simagic", "gt-neo", "GT Neo", "Default Title"): "GT Neo Steering Wheel",
+    ("Simagic", "fx-pro", "FX Pro Formula Steering Wheel", "Default Title"): "FX Pro Steering Wheel",
+    ("Simagic", "simagic-p500-pedals", "P500 Pedal", "P500"): "P500 Pedals",
+    ("Simagic", "p1000", "P1000 Pedal", "Default Title"): "P1000 Pedals",
+    ("Simagic", "simagic-p700-pedal", "P700 Pedals", "P700"): "P700 Pedals (dual)",
+    ("Thermaltake", "g6-direct-drive-racing-wheel-with-pedals-bundle-grb-g6d-dgt3bb-01", "G6 Direct Drive Racing Wheel with Pedals Bundle", "Default Title"): "G6 DD Wheel + Pedals Bundle",
+    ("Thermaltake", "f100-steering-wheel-gsw-f10-f1asbb-01", "F100 Formula-style Racing Wheel", "Default Title"): "F100 Formula Wheel",
+    ("Fanatec", "csl-dd-qr2l-5-nm-us", "CSL DD (5 Nm)", ""): "CSL DD QR2 (5Nm)",
+    ("Fanatec", "gran-turismo-dd-pro-wheel-base-qr2-us", "Gran Turismo® DD PRO Wheel Base (8 Nm)", ""): "GT DD Pro (8Nm)",
+    ("Virpil", "constellation-alpha-prime-r", "Constellation ALPHA Prime [R]", ""): "Alpha Prime Grip [R]",
+    ("Virpil", "constellation-alpha-prime-l", "Constellation ALPHA Prime [L]", ""): "Alpha Prime Grip [L]",
+}
+
+
+def match_public_product(name, existing, brand, observation=None):
+    if observation:
+        key = (brand, observation.get("handle"), observation.get("source_title"), observation.get("variant_title", ""))
+        target = PUBLIC_ALIASES.get(key)
+        if target:
+            selected = [p for p in existing if p["brand"] == brand and p["name"] == target]
+            return selected[0] if len(selected) == 1 else None
+    identity = public_identity(name, brand)
+    candidates = [p for p in existing if p["brand"] == brand
+                  and identity and public_identity(p["name"], brand) == identity]
+    return candidates[0] if len(candidates) == 1 else None
+
+
+class _LinkedData(HTMLParser):
+    """Collect only application/ld+json scripts; never execute page scripts."""
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.current = None
+        self.documents = []
+    def handle_starttag(self, tag, attrs):
+        if tag == "script" and dict(attrs).get("type") == "application/ld+json":
+            self.current = []
+    def handle_data(self, data):
+        if self.current is not None:
+            self.current.append(data)
+    def handle_endtag(self, tag):
+        if tag == "script" and self.current is not None:
+            try:
+                self.documents.append(json.loads("".join(self.current)))
+            except ValueError:
+                pass
+            self.current = None
+
+
+def parse_public_jsonld(html, url, brand):
+    """Use explicit single USD offers on an official product/collection page."""
+    reader = _LinkedData()
+    reader.feed(html)
+    results = []
+    origin = urlsplit(url)
+    def walk(node, depth=0):
+        if depth > 20:
+            return
+        if isinstance(node, list):
+            for child in node:
+                walk(child, depth+1)
+        elif isinstance(node, dict):
+            types = node.get("@type", [])
+            if types == "Product" or (isinstance(types,list) and "Product" in types):
+                title = str(node.get("name") or "").strip()
+                offers = node.get("offers")
+                if isinstance(offers, dict):
+                    offers = [offers]
+                if not title or not isinstance(offers,list):
+                    return
+                for offer in offers:
+                    if not isinstance(offer,dict) or offer.get("@type") != "Offer" or offer.get("priceCurrency") != "USD":
+                        continue
+                    availability = offer.get("availability")
+                    if availability and not str(availability).endswith("/InStock"):
+                        continue
+                    try:
+                        price = float(offer["price"])
+                    except (KeyError, ValueError, TypeError):
+                        continue
+                    actual_url = urljoin(url, str(offer.get("url") or node.get("url") or url))
+                    listing = urlsplit(actual_url)
+                    if listing.scheme != "https" or listing.netloc != origin.netloc or not ("/products/" in listing.path or "/us/en/p/" in listing.path):
+                        continue
+                    if not math.isfinite(price) or price <= 0:
+                        continue
+                    handle = listing.path.rstrip("/").split("/")[-1]
+                    results.append({"name": title, "price": price, "brand":brand, "source_url": url,
+                                    "listing_url": actual_url, "public_catalog": True,
+                                    "handle": handle, "source_title": title, "variant_title": ""})
+                return
+            for key in ("@graph", "itemListElement", "item"):
+                if key in node:
+                    walk(node[key], depth+1)
+    for document in reader.documents:
+        walk(document)
+    return results
+
+
+def fetch_public_jsonld(url, brand, timeout):
+    start = time.monotonic()
+    try:
+        origin = urlsplit(url)
+        with build_opener().open(Request(url, headers={"User-Agent": "MOZA-CompetitorMonitor/1.0",
+                                                       "Accept-Language": "en-US,en;q=0.9"}), timeout=timeout) as resp:
+            end = urlsplit(resp.geturl())
+            if end.scheme != "https" or end.netloc != origin.netloc:
+                raise ValueError("Unverified storefront redirect")
+            html = resp.read(16*1024*1024).decode("utf-8")
+        products = parse_public_jsonld(html,url,brand)
+        if not products:
+            raise ValueError("No structured USD offers")
+        return {"url":url,"success":True,"content":"","products":products,"error":"",
+                "elapsed":round(time.monotonic()-start,1)}
+    except Exception as exc:
+        return {"url":url,"success":False,"content":"","error":str(exc)[:160],
+                "elapsed":round(time.monotonic()-start,1)}
+
+
+def parse_public_variants(batch, url, brand):
+    products = []
+    for product in batch:
+        if not isinstance(product, dict) or not product.get("title"):
+            continue
+        variants = product.get("variants") or []
+        if not isinstance(variants, list):
+            continue
+        for variant in variants:
+            if not isinstance(variant, dict) or variant.get("available") is not True:
+                continue
+            try:
+                price = float(variant.get("price"))
+            except (TypeError, ValueError):
+                continue
+            if not math.isfinite(price) or price <= 0:
+                continue
+            title = str(variant.get("title") or "").strip()
+            name = str(product["title"])
+            if title.casefold() not in {"", "default title"}:
+                name += " " + title
+            products.append({"name": name, "price": price, "brand": brand,
+                             "source_url": url, "public_catalog": True,
+                             "handle": product.get("handle"), "source_title": str(product["title"]),
+                             "variant_title": title, "variant_id": variant.get("id")})
+    return products
+
+
+def fetch_public_shopify(url, brand, timeout):
+    """Read a public collection only after verifying its active currency (USD)."""
+    start = time.monotonic()
+    origin = urlsplit(url)
+    opener = build_opener(HTTPCookieProcessor(CookieJar()))
+    def get(target):
+        with opener.open(Request(target, headers={"User-Agent": "MOZA-CompetitorMonitor/1.0",
+                                                "Accept-Language": "en-US,en;q=0.9"}), timeout=timeout) as resp:
+            final = urlsplit(resp.geturl())
+            if final.scheme != "https" or final.netloc != origin.netloc:
+                raise ValueError("Storefront redirected to an unverified origin")
+            return resp.read(16 * 1024 * 1024 + 1).decode("utf-8")
+    try:
+        if origin.scheme != "https" or not origin.netloc or not origin.path.startswith("/collections/"):
+            raise ValueError("Unsupported public collection URL")
+        landing = get(url)
+        currency = re.search(r"Shopify\.currency\s*=\s*(\{[^}]+\})", landing)
+        if not currency or json.loads(currency.group(1)).get("active") != "USD" or float(json.loads(currency.group(1)).get("rate", 0)) != 1.0:
+            raise ValueError("Storefront currency is not verified USD")
+        products = []
+        for page in range(1, 11):
+            batch = json.loads(get(url.rstrip("/") + f"/products.json?limit=250&page={page}")).get("products")
+            if not isinstance(batch, list):
+                raise ValueError("Invalid product catalog")
+            products.extend(parse_public_variants(batch, url, brand))
+            if len(batch) < 250:
+                break
+        if not products:
+            raise ValueError("No available verified USD variants")
+        return {"url": url, "success": True, "products": products, "content": "",
+                "elapsed": round(time.monotonic()-start, 1), "error": ""}
+    except Exception as exc:
+        return {"url": url, "success": False, "content": "", "elapsed": round(time.monotonic()-start, 1),
+                "error": str(exc)[:160]}
+
+
+def fetch_source(brand, url, timeout, public_only):
+    if BRAND_CONFIGS[brand].get("public_strategy") == "jsonld":
+        result = fetch_public_jsonld(url, brand, timeout)
+        if result["success"] or public_only:
+            return result
+    if BRAND_CONFIGS[brand]["parser"] == "shopify":
+        result = fetch_public_shopify(url, brand, timeout)
+        if result["success"] or public_only:
+            return result
+    if public_only:
+        return {"url": url, "success": False, "content": "", "elapsed": 0,
+                "error": "No verified public catalog configured"}
+    if not shutil.which(os.environ.get("BROWSER_ACT_BIN", "browser-act")):
+        return {"url": url, "success": False, "content": "", "elapsed": 0,
+                "error": "BrowserAct executable missing"}
+    return call_stealth_extract(url, timeout)
+
+
 def call_stealth_extract(url: str, timeout: int = STEALTH_TIMEOUT) -> dict[str, Any]:
     """Call browser-act stealth-extract with retry on 429."""
     last_error = ""
@@ -193,9 +441,9 @@ def call_stealth_extract(url: str, timeout: int = STEALTH_TIMEOUT) -> dict[str, 
         try:
             result = subprocess.run(
                 [
-                    "browser-act", "stealth-extract", url,
+                    os.environ.get("BROWSER_ACT_BIN", "browser-act"), "stealth-extract", url,
                     "--content-type", "markdown",
-                    "--timeout", str(timeout * 1000),
+                    "--timeout", str(timeout),
                 ],
                 capture_output=True, text=True,
                 timeout=timeout + 20,
@@ -205,7 +453,7 @@ def call_stealth_extract(url: str, timeout: int = STEALTH_TIMEOUT) -> dict[str, 
             err = result.stderr.strip()
 
             # Check for 429 in error output
-            if "429" in err or "429" in output:
+            if result.returncode != 0 and re.search(r"\b429\b|Too Many Requests", err + "\n" + output, re.I):
                 if attempt < MAX_RETRIES:
                     delay = RETRY_DELAY_BASE * (2 ** (attempt - 1))
                     print(f"     ⏳ 429 rate-limited, retry {attempt}/{MAX_RETRIES} "
@@ -217,14 +465,14 @@ def call_stealth_extract(url: str, timeout: int = STEALTH_TIMEOUT) -> dict[str, 
                         "elapsed": elapsed, "content": ""}
 
             # Check for other HTTP errors
-            if "230404" in err or "404" in err:
+            if result.returncode != 0 and re.search(r"230404|\b404\b", err):
                 return {"url": url, "success": False,
                         "error": f"Page not found: {url}",
                         "elapsed": elapsed, "content": ""}
 
             if result.returncode != 0:
                 return {"url": url, "success": False,
-                        "error": err[:400], "elapsed": elapsed, "content": ""}
+                        "error": "BrowserAct nonzero exit (check CLI version/authentication)", "elapsed": elapsed, "content": ""}
 
             # Clean output — skip warning lines at the top
             lines = output.split("\n")
@@ -238,6 +486,8 @@ def call_stealth_extract(url: str, timeout: int = STEALTH_TIMEOUT) -> dict[str, 
                     break
             content = "\n".join(lines[clean_start:])
 
+            if not content.strip():
+                return {"url": url, "success": False, "content": "", "elapsed": elapsed, "error": "Empty response"}
             return {"url": url, "success": True, "content": content,
                     "elapsed": elapsed, "error": ""}
 
@@ -711,6 +961,9 @@ def match_product(extracted_name: str, existing: list[dict],
 
     # Pick candidate with highest score (category-matched preferred)
     candidates.sort(key=lambda x: x[1], reverse=True)
+    # Prefer no update over an ambiguous or weakly matched product.
+    if candidates[0][1] < 50 or (len(candidates) > 1 and candidates[0][1] - candidates[1][1] < 8):
+        return None
     return candidates[0][0]
 
 
@@ -733,19 +986,42 @@ def update_price_in_js(content: str, product: dict,
         rf"price:\s*)([\d.]+)"
     )
 
+    if not isinstance(new_price, (float, int)) or not math.isfinite(new_price) or new_price <= 0:
+        return content, False
     if abs(new_price - product["price"]) < 0.01:
         return content, False
 
-    new_content = re.sub(pattern, rf"\g<1>{new_price}", content)
-    return new_content, True
+    if len(list(re.finditer(pattern, content))) != 1:
+        return content, False
+    new_content = re.sub(pattern, lambda m: m.group(1) + str(new_price), content, count=1)
+    return new_content, new_content != content
 
 
 def update_timestamp(content: str) -> str:
-    now = datetime.now().strftime("%Y-%m")
-    return re.sub(
+    now = datetime.now(timezone.utc).strftime("%Y-%m")
+    content = re.sub(
         r"Last (?:manual|auto) update: \d{4}-\d{2}",
-        f"Last auto update: {now}", content,
-    )
+        f"Last auto update: {now}", content)
+    return re.sub(r"(const DATA_LAST_UPDATE = ')[^']+(')", lambda m: m[1] + now + m[2], content)
+
+
+def update_coverage(content, observations, brands):
+    """Record actual match coverage, not a claim that every price is fresh."""
+    matched = defaultdict(int)
+    for (brand, _, _), rows in observations.items():
+        if len({item[1] for item in rows}) == 1:
+            matched[brand] += 1
+    existing = parse_js_products(content)
+    status = {
+        "checked_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "brands": {brand: {"matched": matched[brand],
+                           "total": sum(p["brand"] == brand for p in existing)}
+                   for brand in brands},
+    }
+    declaration = "const DATA_CHECK_STATUS = " + json.dumps(status, ensure_ascii=True) + ";"
+    if re.search(r"^const DATA_CHECK_STATUS = .*;\s*$", content, re.M):
+        return re.sub(r"^const DATA_CHECK_STATUS = .*;\s*$", lambda _: declaration, content, flags=re.M)
+    return content.rstrip() + "\n" + declaration + "\n"
 
 
 def load_scraper_log() -> dict:
@@ -760,8 +1036,7 @@ def load_scraper_log() -> dict:
 
 def save_scraper_log(log: dict) -> None:
     os.makedirs(os.path.dirname(SCRAPER_LOG_PATH), exist_ok=True)
-    with open(SCRAPER_LOG_PATH, "w", encoding="utf-8") as f:
-        json.dump(log, f, indent=2, ensure_ascii=False)
+    atomic_write(SCRAPER_LOG_PATH, json.dumps(log, indent=2, ensure_ascii=False))
 
 
 # ── Main ───────────────────────────────────────────────────────────────
@@ -778,13 +1053,15 @@ def main():
                     help=f"Seconds per stealth-extract (default {STEALTH_TIMEOUT})")
     ap.add_argument("--sequential", action="store_true",
                     help="Scrape URLs one-at-a-time (avoids rate limits)")
+    ap.add_argument("--public-only", action="store_true",
+                    help="Use only direct, verified public USD catalogs (no BrowserAct)")
     ap.add_argument("--save-raw", type=str,
                     help="Save raw markdown output to directory for debugging")
     args = ap.parse_args()
 
     print("=" * 62)
     print("  MOZA Competitor Price Monitor — Price Update Tool")
-    print(f"  Engine: BrowserAct stealth-extract v1.2.1")
+    print("  Engine: public USD catalogs" + ("" if args.public_only else " + optional BrowserAct"))
     print(f"  Started: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
     print("=" * 62)
 
@@ -813,6 +1090,13 @@ def main():
         for u in cfg["urls"]:
             all_urls.append((brand, u))
 
+    if not all_urls:
+        print("No configured sources for requested brands; existing prices unchanged.", file=sys.stderr)
+        return 1
+    if not existing:
+        print("No existing products parsed; refusing to modify file.", file=sys.stderr)
+        return 1
+
     # ── Scrape ──
     mode = "sequential" if args.sequential else "parallel"
     print(f"\n  🔍 Scraping {len(all_urls)} URLs ({mode}, "
@@ -822,7 +1106,7 @@ def main():
 
     if args.sequential:
         for brand, url in all_urls:
-            r = call_stealth_extract(url, args.timeout)
+            r = fetch_source(brand, url, args.timeout, args.public_only)
             scrape_results.setdefault(brand, []).append(r)
             status = "✅" if r["success"] else "❌"
             clen = len(r["content"]) if r["success"] else 0
@@ -833,7 +1117,7 @@ def main():
         with ThreadPoolExecutor(max_workers=4) as ex:
             futures = {}
             for brand, url in all_urls:
-                f = ex.submit(call_stealth_extract, url, args.timeout)
+                f = ex.submit(fetch_source, brand, url, args.timeout, args.public_only)
                 futures[f] = (brand, url)
 
             for f in as_completed(futures):
@@ -861,13 +1145,15 @@ def main():
     # ── Parse ──
     print(f"\n  📊 Parsing extracted prices...")
     all_updates: list[dict] = []
+    observations = defaultdict(list)
+    verified_brands = set()
 
     for brand, cfg in brands.items():
         results = scrape_results.get(brand, [])
         extracted: list[dict] = []
         for r in results:
             if r["success"]:
-                extracted += extract_prices(
+                extracted += r["products"] if "products" in r else extract_prices(
                     r["content"], brand, cfg["parser"], source_url=r["url"]
                 )
 
@@ -882,7 +1168,7 @@ def main():
 
         matched = 0
         unmatched: list[dict] = []
-        for ep in extracted[:80]:
+        for ep in extracted:
             # For multi-page brands, filter candidates by URL category
             src_url = ep.get("source_url", "")
             candidates = existing
@@ -896,23 +1182,21 @@ def main():
                         if p["brand"] == brand
                         and any(kw in p.get("cat", "").lower() for kw in hint_kws)
                     ]
-            match = match_product(ep["name"], candidates, brand,
-                                  source_url=src_url)
+            match = (match_public_product(ep["name"], candidates, brand, ep)
+                     if ep.get("public_catalog") else
+                     match_product(ep["name"], candidates, brand, source_url=src_url))
             if match:
+                price = ep.get("price")
+                if not isinstance(price, (int, float)) or not math.isfinite(price) or price <= 0:
+                    continue
                 matched += 1
-                if abs(ep["price"] - match["price"]) > 0.01:
-                    all_updates.append({
-                        "brand": brand,
-                        "product": match["name"],
-                        "old_price": match["price"],
-                        "new_price": ep["price"],
-                        "scraped_name": ep["name"],
-                    })
-                    print(f"     🔄 {match['name'][:50]:50s}  "
-                          f"${match['price']:>8.2f} → ${ep['price']:>8.2f}")
+                verified_brands.add(brand)
+                key = (brand, match["cat"], match["name"])
+                observations[key].append((match, round(price, 2), ep["name"]))
             else:
                 unmatched.append(ep)
 
+        print(f"     Verified matches: {matched}/{len(extracted)}")
         if matched == 0:
             print(f"     ⚠️  0 of {len(extracted)} matched to known products")
         elif unmatched:
@@ -920,12 +1204,36 @@ def main():
                   + ", ".join(p["name"][:40] for p in unmatched[:5])
                   + (f" (+{len(unmatched)-5} more)" if len(unmatched) > 5 else ""))
 
+    # Multiple pages may disagree on a variant's price. Do not pick whichever
+    # happened to finish last; keep the published value until conflict is resolved.
+    conflicts = 0
+    for (brand, category, name), items in observations.items():
+        prices = {item[1] for item in items}
+        if len(prices) != 1:
+            conflicts += 1
+            print(f"  ⚠️ Conflicting prices for {brand} / {name}; unchanged")
+            continue
+        product, price, scraped_name = items[0]
+        if abs(price - product["price"]) >= 0.01:
+            all_updates.append({"brand": brand, "category": category, "product": name,
+                                "old_price": product["price"], "new_price": price,
+                                "scraped_name": scraped_name})
+    failed = sorted(brand for brand, cfg in brands.items()
+                    if brand not in verified_brands)
+    if not verified_brands:
+        print("No verified product matches. Existing prices retained.", file=sys.stderr)
+        return 1
+    if failed:
+        print("Brands not verified (old prices retained): " + ", ".join(failed))
+    if conflicts:
+        print(f"{conflicts} conflicting matches skipped.")
+
     # ── Summary ──
     print(f"\n  {'─' * 60}")
     print(f"  📝 {len(all_updates)} price changes detected\n")
 
     if not all_updates:
-        print("  ✅ All prices up to date.")
+        print("  No changes among verified matches; unverified prices were retained.")
     else:
         for u in all_updates:
             diff = u["new_price"] - u["old_price"]
@@ -938,34 +1246,30 @@ def main():
     if args.dry_run:
         print(f"\n  🧪 DRY RUN — no files written.")
         print(f"  Would update {len(all_updates)} prices.")
-    elif all_updates:
-        print(f"\n  💾 Applying {len(all_updates)} updates...")
+    else:
         new_content = current
+        applied = []
         for u in all_updates:
             for p in existing:
-                if p["brand"] == u["brand"] and p["name"] == u["product"]:
+                if p["brand"] == u["brand"] and p["cat"] == u["category"] and p["name"] == u["product"]:
                     nc, changed = update_price_in_js(new_content, p, u["new_price"])
                     if changed:
                         new_content = nc
                         p["price"] = u["new_price"]
+                        applied.append(u)
                     break
-
-        new_content = update_timestamp(new_content)
+        if applied:
+            new_content = update_timestamp(new_content)
+        new_content = update_coverage(new_content, observations, brands)
         write_prices_js(new_content)
-        print(f"  ✅ Written to data/prices.js")
-
         log = load_scraper_log()
         log["runs"].append({
-            "timestamp": datetime.now().isoformat(),
-            "brands": len(brands),
-            "updates": all_updates,
+            "timestamp": datetime.now(timezone.utc).isoformat(), "brands": len(brands),
+            "updates": applied, "unverified_brands": failed, "conflicts": conflicts,
         })
         log["runs"] = log["runs"][-30:]
         save_scraper_log(log)
-        print(f"  ✅ Logged to data/scraper_log.json")
-    else:
-        print(f"\n  ✅ No changes — prices.js is current.")
-
+        print(f"Applied {len(applied)} changes; saved coverage and audit log.")
     print(f"\n  {'=' * 62}")
     print(f"  Done: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
     print(f"  {'=' * 62}")

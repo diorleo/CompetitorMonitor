@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>MOZA vs Competitors — Price Monitor</title>
-<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js"></script>
+<script src="/vendor/chart.umd.min.js"></script>
 <style>
 /* ===== CSS Variables ===== */
 :root {
@@ -808,7 +808,16 @@ function renderStats() {
   if (hdr) {
     const upd = (typeof DATA_LAST_UPDATE !== 'undefined') ? DATA_LAST_UPDATE : 'N/A';
     const build = (typeof DATA_BUILD !== 'undefined') ? DATA_BUILD : '';
-    hdr.textContent = `Data: ${upd} | Build: ${build} | ${all.length} SKUs`;
+    hdr.textContent = `Recorded prices: ${upd} | ${all.length} SKUs`;
+    if (typeof DATA_CHECK_STATUS !== 'undefined') {
+      const coverage = Object.values(DATA_CHECK_STATUS.brands);
+      const matched = coverage.reduce((sum, item) => sum + item.matched, 0);
+      hdr.textContent += ` | Last check: ${DATA_CHECK_STATUS.checked_at.slice(0, 10)} (${matched}/${all.length} matched)`;
+      hdr.title = Object.entries(DATA_CHECK_STATUS.brands).map(([brand, item]) =>
+        `${brand}: ${item.matched}/${item.total} matched`).join('\n') + '\nUnmatched prices are retained, not freshly verified.';
+    } else {
+      hdr.title = 'Historical recorded prices; recent live verification is not available.';
+    }
   }
 
   return { total: all.length, brands: brands.length, cats: cats.size };
@@ -1382,7 +1391,8 @@ function _downloadCSV(csvText, filename) {
 }
 
 function _csvCell(val) {
-  const s = String(val == null ? '' : val).replace(/\s+/g, ' ').trim();
+  let s = String(val == null ? '' : val).replace(/\s+/g, ' ').trim();
+  if (/^[=+\-@]/.test(s) && !/^[+-]?\d+(?:\.\d+)?$/.test(s)) s = "'" + s;
   return '"' + s.replace(/"/g, '""') + '"';
 }
 

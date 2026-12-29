@@ -10,8 +10,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
     - name: Trigger Render Deploy Hook
+      env:
+        RENDER_DEPLOY_HOOK_URL: ${{ secrets.RENDER_DEPLOY_HOOK_URL }}
       run: |
-        if [ -z "${{ secrets.RENDER_DEPLOY_HOOK_URL }}" ]; then
+        if [ -z "${RENDER_DEPLOY_HOOK_URL}" ]; then
           echo "::warning::RENDER_DEPLOY_HOOK_URL secret not set. Skipping deploy trigger."
           echo "To enable auto-deploy via this action:"
           echo "1. Go to Render Dashboard > CompeteMonitor service > Settings > Deploy Hook"
@@ -20,5 +22,5 @@ jobs:
           exit 0
         fi
         echo "Triggering Render deploy via deploy hook..."
-        curl -X POST "${{ secrets.RENDER_DEPLOY_HOOK_URL }}"
+        curl --fail --silent --show-error --max-time 30 -X POST "$RENDER_DEPLOY_HOOK_URL"
         echo "Deploy triggered."

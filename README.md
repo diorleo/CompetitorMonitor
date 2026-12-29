@@ -7,7 +7,7 @@
 - 📊 **多维度价格对比** — Wheel Base / Steering Wheel / Pedals / Bundle / Flight Sim 全品类
 - 🏆 **竞争力洞察** — 自动计算 $/Nm 价值比、价格区间、品牌定位
 - 📥 **导出 CSV** — 一键导出所有产品数据
-- 🔄 **每月自动更新** — GitHub Actions 定时运行价格更新脚本
+- 🔄 **每月自动检查** — GitHub Actions 定时运行价格更新脚本
 
 ## 项目结构
 
@@ -61,3 +61,29 @@ GitHub Actions 每月 1 日自动运行 `scripts/update_prices.py`：
 ## 许可
 
 MIT License
+
+
+## 自动检查配置与数据质量
+
+1. 月度任务默认只使用公开 Shopify 商品目录，首先验证店铺当前币种为 USD，并只提取有库存、明确且唯一对应历史 SKU 的报价。
+2. 如使用 Render Deploy Hook，可添加 `RENDER_DEPLOY_HOOK_URL`；更新价格提交后可触发部署。
+3. 本地只读验收：`python scripts/update_prices.py --public-only --dry-run --timeout 25`。可附加 `--brand MOZA` 限定品牌。未匹配、冲突或无法访问的报价保留原值。
+4. 其他来源仍可在已授权、版本兼容的 BrowserAct 环境中单独配置运行（不加 `--public-only`）。BrowserAct CLI 1.6.4 在本次验收环境中需要额外的版本握手，未通过线上采集验证，不应视为自动化采集成功。
+5. 页面标注最后记录价格的月份及最近检查覆盖率，未匹配的报价不是新验证价格。公开来源零匹配时任务失败，不写价格文件。
+6. 图表库 Chart.js 4.4.7 及 MIT 许可随仓库提供，不再依赖浏览器连接第三方 CDN。
+
+### 离线回归测试
+
+```bash
+python -m pip install -r requirements.txt
+python -m unittest discover -s tests -v
+```
+
+测试覆盖公开静态路由、模糊匹配、价格合法性及失败时不写文件。公开商品目录的实时检查无需 API key；其他来源需要合法的访问权限及兼容的凭证。
+
+### P0 来源升级
+
+- Simagic 改用官方 `simagic.com` USD 商品目录；Thermaltake 更新有效目录；VKB 改用当前 US 官网 `vkbsimcontrollers.com`，旧型号尚无可靠对应时维持旧记录。
+- Fanatec 读取官方商品列表公开 JSON-LD 单一 USD 报价；Virpil 读取 US 官方商品详情页的明确 USD Offer（不依赖跨币种目录）。仅对源标题、商品 handle、变体等经核对的记录增加明确映射，DD 与 DD+ 不混淆。
+- 公开来源的 advertised price 不等同于到手价；仅 Shopify 可售变体或明确未标注库存的官方 USD 报价参与匹配。无匹配、冲突报价、未获授权的来源保持历史值。
+- Render 可用 `/healthz` 验证静态资源和报价文件可用性。
