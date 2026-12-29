@@ -812,9 +812,10 @@ function renderStats() {
     if (typeof DATA_CHECK_STATUS !== 'undefined') {
       const coverage = Object.values(DATA_CHECK_STATUS.brands);
       const matched = coverage.reduce((sum, item) => sum + item.matched, 0);
-      hdr.textContent += ` | Last check: ${DATA_CHECK_STATUS.checked_at.slice(0, 10)} (${matched}/${all.length} matched)`;
+      const checkedTotal = coverage.reduce((sum, item) => sum + item.total, 0);
+      hdr.textContent += ` | Last check: ${DATA_CHECK_STATUS.checked_at.slice(0, 10)} (${matched}/${checkedTotal} in check scope)`;
       hdr.title = Object.entries(DATA_CHECK_STATUS.brands).map(([brand, item]) =>
-        `${brand}: ${item.matched}/${item.total} matched`).join('\n') + '\nUnmatched prices are retained, not freshly verified.';
+        `${brand}: ${item.matched}/${item.total} matched${item.conflicts ? ` (${item.conflicts} conflicting)` : ''}`).join('\n') + '\nUnmatched and out-of-scope prices are retained, not freshly verified.';
     } else {
       hdr.title = 'Historical recorded prices; recent live verification is not available.';
     }
