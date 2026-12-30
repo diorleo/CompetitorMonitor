@@ -113,3 +113,8 @@ previous recorded price and remain explicitly marked unverified/conflict.
 No new service, paid API, proxy or dependency is required. Real trials should
 run against a copy of the production catalog before publishing; the existing
 catalog guard rejects unexpected changes and preserves all product entries.
+
+### P4 运行可靠性
+
+- `GET /api/operational-status` 区分总商品、已验证产品、冲突及最近核验时间；40 天为月度更新时效阈值。未核验价格仍保留原值，不标为新价格。
+- 全部报价采集失败时保留价格文件，并输出失败审计（dry-run 不写入）。月度工作流上传审计并核对生产 JS 文件哈希；Render 已启用 main 自动部署，旧部署钩子仅保留为手动操作，不重复自动触发。若部署迟迟未同步，检查实际部署状态再手动操作。

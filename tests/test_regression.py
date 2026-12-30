@@ -81,6 +81,19 @@ class TestCompetitor(unittest.TestCase):
         self.assertEqual(status["total_products"],len(rows))
         self.assertEqual(status["verification_available"],status["last_check"] is not None)
 
+    def test_operational_status_distinguishes_verified_from_total(self):
+        from datetime import datetime, timezone
+        content = update.read_prices_js()
+        p = next(iter(update.catalog_index(content).values()))
+        state = update.update_coverage(content, {(p["brand"],p["cat"],p["name"]):[(p,p["price"],p["name"],"https://example.com")]},
+                                       {p["brand"]:{"urls":[]}})
+        with patch("wsgi.Path.read_text",return_value=state):
+            response = app.test_client().get("/api/operational-status")
+        self.assertEqual(response.status_code,200)
+        self.assertEqual(response.json["status"],"partial")
+        self.assertEqual(response.json["verified_products"],1)
+        self.assertEqual(response.json["unverified_products"],len(update.catalog_index(content))-1)
+
     def test_all_conflicting_observations_never_write(self):
         p = next(iter(update.catalog_index(update.read_prices_js()).values()))
         fixture = {"success":True,"content":"fixture","elapsed":0,"url":"https://example.com",
@@ -93,7 +106,8 @@ class TestCompetitor(unittest.TestCase):
                 patch.object(update,"save_scraper_log") as log:
             self.assertEqual(update.main(),1)
             write.assert_not_called()
-            log.assert_not_called()
+            log.assert_called_once()
+            self.assertEqual(log.call_args.args[0]["runs"][-1]["outcome"],"failed")
 
     def test_conflicting_brand_not_counted_as_verified(self):
         observations = {("MOZA","Bundle","A"):[({},100,"A"),({},200,"A")],
@@ -103,7 +117,7 @@ class TestCompetitor(unittest.TestCase):
     @patch.object(update.shutil, "which", return_value=None)
     @patch.object(update, "fetch_public_jsonld", return_value={"success":False,"url":"https://www.logitechg.com/en-us/products/driving.html","content":"","elapsed":0,"error":"No structured USD offers"})
     def test_missing_cli_fails_without_writing(self, jsonld, which):
-        with patch.object(sys, "argv", ["update", "--brand", "Logitech", "--public-only"]), \
+        with patch.object(sys, "argv", ["update", "--brand", "Logitech", "--public-only", "--dry-run"]), \
              patch.object(update, "write_prices_js") as write:
             self.assertEqual(update.main(),1)
             write.assert_not_called()

@@ -60,14 +60,20 @@ jobs:
         git commit -m "Auto-update prices $(date +'%Y-%m-%d')"
         git push
     
-    - name: Trigger deployment after data commit
+    - name: Verify automatic Render deployment
       if: steps.check_changes.outputs.changes == 'true'
-      env:
-        RENDER_DEPLOY_HOOK_URL: ${{ secrets.RENDER_DEPLOY_HOOK_URL }}
       run: |
-        if [ -n "$RENDER_DEPLOY_HOOK_URL" ]; then
-          curl --fail --silent --show-error --max-time 30 -X POST "$RENDER_DEPLOY_HOOK_URL"
-        fi
+        expected=$(sha256sum data/prices.js | cut -d' ' -f1)
+        for attempt in $(seq 1 8); do
+          if curl --fail --silent --show-error --max-time 15 https://competitorprice.onrender.com/data/prices.js -o /tmp/deployed-prices.js &&
+             [ "$(sha256sum /tmp/deployed-prices.js | cut -d' ' -f1)" = "$expected" ]; then
+            echo "Published price data matches the committed file."
+            exit 0
+          fi
+          sleep 15
+        done
+        echo "::error::Committed price data has not yet appeared on Render. Check deployment status before manually triggering a deploy."
+        exit 1
 
     - name: Create issue if update failed
       if: failure()
