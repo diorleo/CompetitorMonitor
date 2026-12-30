@@ -94,3 +94,22 @@ python -m unittest discover -s tests -v
 - 仅存在互相冲突的报价时不发布新数据、不更新时间；部分失败时仅发布无冲突且可匹配的报价。检查范围内的覆盖率和冲突数单独统计，不把历史价格视为现价。
 - 新增只读 `/api/coverage`，提供目录 SKU 数量、记录价格月份、最新检查状态；没有检查记录时明确标记为未验证。`/healthz` 同时验证价格目录可解析。
 - 自动更新工作流在发布前检查 JavaScript 语法，并保留结构化更新审计（30 天，只有公开目录报价及变更记录，不包含原始网页或凭证）。
+
+### P3: validated product identity and source coverage
+
+The collector uses exact reviewed official handle/title/variant mappings in
+addition to the existing strict product identity matcher. It does not map newer
+generations, accessories, refurbished stock, different platforms or ambiguous
+multi-variant kits to an older catalog entry. Official USD Asetek US product
+detail pages are now supported. Logitech range/aggregate prices are still not
+eligible as single prices.
+
+For Shopify offers the coverage report now retains the product detail URL and
+the numeric variant identifier when the public catalog supplies it. Per-brand
+coverage additionally reports extracted candidate counts, source configuration
+and classified source failures. Unverified or conflicting rows keep their
+previous recorded price and remain explicitly marked unverified/conflict.
+
+No new service, paid API, proxy or dependency is required. Real trials should
+run against a copy of the production catalog before publishing; the existing
+catalog guard rejects unexpected changes and preserves all product entries.
