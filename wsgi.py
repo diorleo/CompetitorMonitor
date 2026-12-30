@@ -5,6 +5,9 @@ from flask import Flask, send_from_directory, jsonify
 from scripts.update_prices import catalog_index
 import json
 import re
+import math
+from datetime import datetime, timezone
+from collections import Counter
 
 ROOT = Path(__file__).resolve().parent
 app = Flask(__name__, static_folder=None)
@@ -36,6 +39,48 @@ def coverage():
                        last_check=checked, verification_available=checked is not None)
     except (OSError, ValueError):
         return jsonify(error="Catalog unavailable"), 503
+
+@app.get("/api/operational-status")
+def operational_status():
+    """Monthly verification freshness is separate from basic web readiness."""
+    try:
+        content = (ROOT / "data" / "prices.js").read_text(encoding="utf-8")
+        catalog = catalog_index(content)
+        declared = re.search(r"^const DATA_CHECK_STATUS = (.*);\s*$", content, re.M)
+        check = json.loads(declared[1]) if declared else {}
+        if not isinstance(check,dict):
+            raise ValueError("Invalid verification status")
+        checked = check.get("checked_at")
+        products = check.get("products",[])
+        identities = set()
+        counts = Counter()
+        for item in products:
+            key = (item.get("brand"),item.get("category"),item.get("name"))
+            if key not in catalog or key in identities:
+                raise ValueError("Invalid verification identity")
+            identities.add(key)
+            state = item.get("status")
+            if state not in {"verified","unverified","conflict","not_checked"}:
+                raise ValueError("Invalid verification state")
+            if state == "verified":
+                quote = item.get("verified_price")
+                if isinstance(quote,bool) or not isinstance(quote,(int,float)) or not math.isfinite(quote) or quote <= 0 or abs(quote-catalog[key]["price"]) >= 0.01:
+                    raise ValueError("Verified quote does not match catalog")
+            counts[state] += 1
+        age_days = None
+        if checked:
+            dt = datetime.fromisoformat(checked.replace("Z","+00:00"))
+            if dt.tzinfo is not None:
+                age_days = round((datetime.now(timezone.utc)-dt).total_seconds()/86400,2)
+        verified = counts["verified"]
+        stale = age_days is None or not 0 <= age_days <= 40 or not verified
+        return jsonify(service="competitor-monitor",status="stale" if stale else "partial" if verified < len(catalog) else "current",
+                       stale=stale,last_verified_at=checked if verified else None,age_days=age_days,
+                       expected_products=len(catalog),verified_products=verified,
+                       unverified_products=len(catalog)-verified,conflicts=counts["conflict"],
+                       commit=os.environ.get("RENDER_GIT_COMMIT","")[:12])
+    except (OSError, ValueError, TypeError, AttributeError):
+        return jsonify(service="competitor-monitor",status="unavailable"),503
 
 
 @app.get("/")

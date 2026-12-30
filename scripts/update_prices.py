@@ -1186,7 +1186,9 @@ def load_scraper_log() -> dict:
     if os.path.exists(SCRAPER_LOG_PATH):
         try:
             with open(SCRAPER_LOG_PATH, "r", encoding="utf-8") as f:
-                return json.load(f)
+                log = json.load(f)
+                if isinstance(log, dict) and isinstance(log.get("runs"), list):
+                    return log
         except (json.JSONDecodeError, IOError):
             pass
     return {"runs": []}
@@ -1396,6 +1398,15 @@ def main():
     print("Coverage summary: " + json.dumps(audit["brands"], ensure_ascii=True, sort_keys=True))
     if not verified_brands:
         print("No verified product matches. Existing prices retained.", file=sys.stderr)
+        if not args.dry_run:
+            log = load_scraper_log()
+            log["runs"].append({
+                "timestamp": datetime.now(timezone.utc).isoformat(), "outcome": "failed",
+                "brands": len(brands), "updates": [], "unverified_brands": failed,
+                "conflicts": conflicts, "coverage": audit,
+            })
+            log["runs"] = log["runs"][-30:]
+            save_scraper_log(log)
         return 1
     if failed:
         print("Brands not verified (old prices retained): " + ", ".join(failed))
@@ -1444,7 +1455,8 @@ def main():
         write_prices_js(new_content)
         log = load_scraper_log()
         log["runs"].append({
-            "timestamp": datetime.now(timezone.utc).isoformat(), "brands": len(brands),
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "outcome": "partial" if failed or conflicts else "success", "brands": len(brands),
             "updates": applied, "unverified_brands": failed, "conflicts": conflicts, "coverage": audit,
         })
         log["runs"] = log["runs"][-30:]
