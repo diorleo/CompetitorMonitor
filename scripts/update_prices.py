@@ -113,6 +113,8 @@ BRAND_CONFIGS: dict[str, dict] = {
             "https://www.asetek.com/simsports/us/product/initium-pedal-set/",
             "https://www.asetek.com/simsports/us/product/initium-steering-wheel-pc/",
             "https://www.asetek.com/simsports/us/product/initium-racing-bundle-us-pc/",
+            "https://www.asetek.com/simsports/us/product/initium-wheelbase-boost-kit-8nm/",
+            "https://www.asetek.com/simsports/us/product/la-prima-formula-steering-wheel-initium-direct-drive-wheelbase-us-bundle/",
         ],
         "parser": "generic",
         "public_strategy": "jsonld",
@@ -300,6 +302,10 @@ PUBLIC_ALIASES = {
     ('Asetek', 'initium-direct-drive-wheelbase-us', 'Initium DD5.5 Wheelbase (US)', ''): 'Initium Direct Drive Base',
     ('Asetek', 'initium-steering-wheel-pc', 'Initium Steering Wheel (PC)', ''): 'Initium Steering Wheel',
     ('Asetek', 'initium-racing-bundle-us-pc', 'Initium Racing Bundle US (PC)', ''): 'Initium Racing Bundle (PC)',
+    # P5: official US detail offers verified; no GT button-box or clutch
+    # variants are substituted for an ambiguous existing catalog entry.
+    ('Asetek', 'initium-wheelbase-boost-kit-8nm', 'Asetek Racing Wheelbase Boost Kit', ''): 'Initium Boost Kit (8Nm)',
+    ('Asetek', 'la-prima-formula-steering-wheel-initium-direct-drive-wheelbase-us-bundle', 'La Prima™ Formula Steering Wheel + Initium Direct Drive Wheelbase US (Bundle)', ''): 'La Prima Formula + Base',
     ('MOZA', 'lamborghini-essenza-scv12-wheel', 'Essenza SCV12 Sim-Racing Steering Wheel', 'Default Title'): 'Lamborghini Essenza SCV12',
     ('MOZA', 'ab9-base', 'MOZA AB9 FFB Base', 'Default Title'): 'AB9 FFB Base (12Nm)',
     ('MOZA', 'ay210-ffb-yoke-bundle', 'MOZA AY210 Force Feedback Yoke Bundle', 'Default Title'): 'AY210 FFB Yoke Bundle',
