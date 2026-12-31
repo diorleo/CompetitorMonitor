@@ -118,3 +118,13 @@ catalog guard rejects unexpected changes and preserves all product entries.
 
 - `GET /api/operational-status` 区分总商品、已验证产品、冲突及最近核验时间；40 天为月度更新时效阈值。未核验价格仍保留原值，不标为新价格。
 - 全部报价采集失败时保留价格文件，并输出失败审计（dry-run 不写入）。月度工作流上传审计并核对生产 JS 文件哈希；Render 已启用 main 自动部署，旧部署钩子仅保留为手动操作，不重复自动触发。若部署迟迟未同步，检查实际部署状态再手动操作。
+
+### P6: offline snapshot verification
+
+`python scripts/verify_snapshot.py /private/prices.js --sha256 EXPECTED_SHA256`
+checks the complete SKU ledger, verification scope, brand totals, actual stored
+price and evidence metadata without executing JavaScript or making network
+requests. `/api/coverage` and `/api/operational-status` also expose the snapshot
+checksum and distinguish not-checked from checked-but-unverified products.
+A malformed or inconsistent verification ledger returns 503 on the data status
+endpoints, rather than reporting incorrect coverage. Keep archives private.
