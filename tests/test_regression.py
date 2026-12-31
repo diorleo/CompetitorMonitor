@@ -87,7 +87,7 @@ class TestCompetitor(unittest.TestCase):
         p = next(iter(update.catalog_index(content).values()))
         state = update.update_coverage(content, {(p["brand"],p["cat"],p["name"]):[(p,p["price"],p["name"],"https://example.com")]},
                                        {p["brand"]:{"urls":[]}})
-        with patch("wsgi.Path.read_text",return_value=state):
+        with patch("wsgi.Path.read_bytes",return_value=state.encode("utf-8")):
             response = app.test_client().get("/api/operational-status")
         self.assertEqual(response.status_code,200)
         self.assertEqual(response.json["status"],"partial")
