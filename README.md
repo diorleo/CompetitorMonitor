@@ -128,3 +128,6 @@ requests. `/api/coverage` and `/api/operational-status` also expose the snapshot
 checksum and distinguish not-checked from checked-but-unverified products.
 A malformed or inconsistent verification ledger returns 503 on the data status
 endpoints, rather than reporting incorrect coverage. Keep archives private.
+
+### P7 verified market analysis
+`GET /api/market-analysis` groups the validated current snapshot by brand, category and brand/category. Coverage and conflict counts are explicit; min/median/max USD prices use verified products only (null without evidence). The digest and check timestamp identify the snapshot. These statistics cover observed products, not the whole market.
