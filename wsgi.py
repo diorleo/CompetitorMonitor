@@ -4,6 +4,7 @@ from pathlib import Path
 from flask import Flask, send_from_directory, jsonify
 from scripts.update_prices import catalog_index
 from scripts.verify_snapshot import verify_snapshot
+from scripts.market_analysis import market_analysis
 
 ROOT = Path(__file__).resolve().parent
 app = Flask(__name__, static_folder=None)
@@ -28,6 +29,14 @@ def coverage():
     try:
         report = verify_snapshot((ROOT / "data" / "prices.js").read_bytes().decode("utf-8"))
         return jsonify(**report)
+    except (OSError, ValueError, TypeError, AttributeError, KeyError):
+        return jsonify(error="Catalog or verification ledger unavailable"), 503
+
+
+@app.get("/api/market-analysis")
+def market():
+    try:
+        return jsonify(market_analysis((ROOT / "data" / "prices.js").read_bytes().decode("utf-8")))
     except (OSError, ValueError, TypeError, AttributeError, KeyError):
         return jsonify(error="Catalog or verification ledger unavailable"), 503
 
